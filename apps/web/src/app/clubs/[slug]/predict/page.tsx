@@ -21,7 +21,7 @@ import { getMarketTitle } from '@/components/markets/market-utils';
 
 export default function ClubPredictPage({ params }: { params: { slug: string } }) {
   const searchParams = useSearchParams();
-  const { address } = useApi();
+  const { user } = useApi();
   const { club, isLoading, error } = useClub(params.slug);
   const prefill = useMemo(
     () => ({
@@ -144,7 +144,7 @@ export default function ClubPredictPage({ params }: { params: { slug: string } }
               <ClubPredictionForm
                 club={club}
                 clubSlug={params.slug}
-                address={address}
+                viewerId={user?.id ?? null}
                 prefillMarket={prefill}
               />
             )}

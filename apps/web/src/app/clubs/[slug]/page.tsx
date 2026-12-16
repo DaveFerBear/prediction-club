@@ -51,7 +51,7 @@ const clubPageVars = {
 } as CSSProperties;
 
 export default function ClubPublicPage({ params }: { params: { slug: string } }) {
-  const { fetch: apiFetch, address } = useApi();
+  const { fetch: apiFetch, user } = useApi();
   const { mutate } = useSWRConfig();
 
   const { club, isLoading: clubLoading, error: clubError } = useClub(params.slug);
@@ -77,17 +77,9 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
       round.status === 'COMMITTED' || round.status === 'PENDING' || round.status === 'RESOLVED'
   );
 
-  const isAdmin = useMemo(() => {
-    if (!address) return false;
-    const member = members.find(
-      (item) => item.user.walletAddress.toLowerCase() === address.toLowerCase()
-    );
-    return member?.role === 'ADMIN';
-  }, [address, members]);
-
-  const isMember =
-    !!address &&
-    members.some((member) => member.user.walletAddress.toLowerCase() === address.toLowerCase());
+  const membership = members.find((member) => member.user.id === user?.id);
+  const isAdmin = membership?.role === 'ADMIN';
+  const isMember = !!membership;
   const setup = useClubSetupStatus({
     slug: params.slug,
     isMember,
@@ -215,6 +207,21 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
           <Card>
             <CardContent className="py-8 text-center">
               <p className="text-muted-foreground">{error?.message || 'Club not found'}</p>
+              {clubError?.status === 404 && (
+                <div className="mx-auto mt-4 max-w-sm space-y-2">
+                  <p className="text-sm">If someone shared a private club link, request access.</p>
+                  {isUserAuthenticated ? (
+                    <Button onClick={handleApply} disabled={isApplying || !!applySuccess}>
+                      {applySuccess || (isApplying ? 'Requesting…' : 'Request access')}
+                    </Button>
+                  ) : (
+                    <Button asChild>
+                      <Link href="/profile">Sign in to request access</Link>
+                    </Button>
+                  )}
+                  {applyError && <p className="text-sm text-destructive">{applyError}</p>}
+                </div>
+              )}
               <Link href="/clubs" className="mt-4 inline-block">
                 <Button variant="outline">Find a club</Button>
               </Link>
@@ -416,16 +423,20 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
                   <p className="text-sm text-muted-foreground">No members yet</p>
                 ) : (
                   <div className="space-y-4">
-                    {club.members.map((member) => (
+                    {club.members.map((member, index) => (
                       <div key={member.user.id} className="flex items-center gap-3">
                         <Avatar className="h-8 w-8">
                           <AvatarFallback>
-                            {member.user.walletAddress.slice(2, 4).toUpperCase()}
+                            {member.user.walletAddress?.slice(2, 4).toUpperCase() ?? index + 1}
                           </AvatarFallback>
                         </Avatar>
 
                         <div className="min-w-0 flex-1">
-                          <CopyableAddress address={member.user.walletAddress} variant="compact" />
+                          {member.user.walletAddress ? (
+                            <CopyableAddress address={member.user.walletAddress} variant="compact" />
+                          ) : (
+                            <span className="text-sm">Member {index + 1}</span>
+                          )}
                         </div>
 
                         {member.role === 'ADMIN' ? (

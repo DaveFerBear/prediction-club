@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import type { ApiResponse } from '@prediction-club/shared';
 
+// Responses can depend on the session, including a 404 that masks a private club.
+const responseHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Cookie' };
+
 /**
  * Standard API response helper
  */
@@ -10,7 +13,7 @@ export function apiResponse<T>(data: T, status = 200): NextResponse<ApiResponse<
       success: true,
       data,
     },
-    { status }
+    { status, headers: responseHeaders }
   );
 }
 
@@ -27,7 +30,7 @@ export function apiError(
       success: false,
       error: { code, message },
     },
-    { status }
+    { status, headers: responseHeaders }
   );
 }
 

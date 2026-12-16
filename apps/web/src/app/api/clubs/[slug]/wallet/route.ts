@@ -14,10 +14,8 @@ import { prisma } from '@prediction-club/db';
 export async function GET(request: NextRequest, { params }: { params: { slug: string } }) {
   try {
     const user = await requireAuth(request);
-    const club = await ClubController.getBySlug(params.slug);
-
-    const member = club.members.find((clubMember) => clubMember.userId === user.id);
-    if (!member || member.status !== 'ACTIVE') {
+    const club = await ClubController.getForViewer(params.slug, user.id);
+    if (!club.members.some((member) => member.user.id === user.id)) {
       return forbiddenError('You must be an active member to view this club wallet');
     }
 

@@ -1,5 +1,6 @@
 import { ImageResponse } from 'next/og';
 import { prisma } from '@prediction-club/db';
+import { visibleClubWhere } from '@/controllers/ClubController';
 import {
   computeClubPerformanceFromRounds,
   type RoundMemberLike,
@@ -34,38 +35,25 @@ async function fetchSparklinePoints(tokenId: string): Promise<string | null> {
 }
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 export const alt = 'Club preview';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
+// A public club can become private. Override the long-lived ImageResponse default.
+const headers = { 'Cache-Control': 'private, no-store' };
+
 export default async function OgImage({ params }: { params: { slug: string } }) {
   const club = await prisma.club.findUnique({
-    where: { slug: params.slug },
-    select: { id: true, name: true, _count: { select: { members: true } } },
+    where: visibleClubWhere(params.slug, null),
+    select: {
+      id: true,
+      name: true,
+      _count: { select: { members: { where: { status: 'ACTIVE' } } } },
+    },
   });
 
-  if (!club) {
-    return new ImageResponse(
-      (
-        <div
-          style={{
-            width: '100%',
-            height: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: '#0f172a',
-            color: '#fff',
-            fontSize: 48,
-            fontFamily: 'sans-serif',
-          }}
-        >
-          Prediction Club
-        </div>
-      ),
-      size
-    );
-  }
+  if (!club) return new Response(null, { status: 404, headers });
 
   // Compute 30d mark-to-market performance
   const [settledMembers, openMembers] = await Promise.all([
@@ -210,6 +198,6 @@ export default async function OgImage({ params }: { params: { slug: string } }) 
         </div>
       </div>
     ),
-    size
+    { ...size, headers }
   );
 }

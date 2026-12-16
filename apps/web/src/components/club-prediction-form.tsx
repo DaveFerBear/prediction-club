@@ -232,12 +232,12 @@ function OutcomeDetails({ outcome, tokenId }: { outcome: string; tokenId?: strin
 export function ClubPredictionForm({
   club,
   clubSlug,
-  address,
+  viewerId,
   prefillMarket,
 }: {
   club: ClubDetail;
   clubSlug: string;
-  address: string | null;
+  viewerId: string | null;
   prefillMarket?: {
     marketSlug?: string;
     marketId?: string;
@@ -265,13 +265,7 @@ export function ClubPredictionForm({
   const balanceDisplay = formatPusd(Number(walletBalanceRaw) / 1_000_000);
 
   const members = club.members ?? [];
-  const isAdmin = useMemo(() => {
-    if (!address) return false;
-    const member = members.find(
-      (item) => item.user.walletAddress.toLowerCase() === address.toLowerCase()
-    );
-    return member?.role === 'ADMIN';
-  }, [address, members]);
+  const isAdmin = members.some((member) => member.user.id === viewerId && member.role === 'ADMIN');
 
   const outcomes = useMemo(
     () =>

@@ -13,11 +13,8 @@ export async function GET(
 ) {
   try {
     const user = await requireAuth(request);
-    const club = await ClubController.getBySlug(params.slug);
-    const isAdmin = club.members.some(
-      (member) => member.userId === user.id && member.role === 'ADMIN' && member.status === 'ACTIVE'
-    );
-    if (!isAdmin) {
+    const clubId = await ClubController.getVisibleClubId(params.slug, user.id);
+    if (!(await ClubController.isAdmin(clubId, user.id))) {
       return forbiddenError('Only club admins can view applications');
     }
 

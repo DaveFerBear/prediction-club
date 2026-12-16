@@ -11,7 +11,7 @@ import {
   unauthorizedError,
   serverError,
 } from '@/lib/api';
-import { requireAuth, AuthError } from '@/lib/auth';
+import { getCurrentUser, requireAuth, AuthError } from '@/lib/auth';
 const createPredictionRoundSchema = z.object({
   conditionId: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
   marketId: z.string().min(1).max(100),
@@ -85,8 +85,10 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
     const pageSize = parseInt(searchParams.get('pageSize') || '20');
     const status = searchParams.get('status') || undefined;
 
+    const viewer = await getCurrentUser(request);
     const result = await PredictionRoundController.listPredictionRounds({
       clubSlug: params.slug,
+      viewerId: viewer?.id ?? null,
       page,
       pageSize,
       status,

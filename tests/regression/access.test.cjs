@@ -1,5 +1,4 @@
 'use strict';
-// Each assertion describes the desired behavior. These should fail before their corresponding fixes.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { request, ctx } = require('./fixtures.cjs');

@@ -23,6 +23,7 @@ export interface CreatePredictionRoundInput {
 
 export interface ListPredictionRoundsInput {
   clubSlug: string;
+  viewerId: string | null;
   page?: number;
   pageSize?: number;
   status?: string;
@@ -47,16 +48,16 @@ export class PredictionRoundController {
       targetOutcome,
       adminUserId,
     } = input;
-    const club = await this.getClubOrThrow(clubSlug);
+    const clubId = await this.getClubIdOrThrow(clubSlug, adminUserId);
 
-    await this.requireAdminOrThrow(club.id, adminUserId);
+    await this.requireAdminOrThrow(clubId, adminUserId);
 
     const market = await GammaController.getMarket(marketId);
     if (!matchesCtfOrder(market, input)) {
       throw new LedgerError('UNSUPPORTED_MARKET', 'Select an open CTF market and a valid outcome.');
     }
 
-    const activeMembers = await ClubController.getActiveMembers(club.id);
+    const activeMembers = await ClubController.getActiveMembers(clubId);
     if (activeMembers.length === 0) {
       throw new LedgerError('NO_ACTIVE_MEMBERS', 'No active members in this club');
     }
@@ -81,7 +82,7 @@ export class PredictionRoundController {
     >;
     try {
       const wallets = await ClubWalletController.requireActiveClubWallets({
-        clubId: club.id,
+        clubId,
         userIds: memberIds,
       });
       clubWalletByUser = new Map(
@@ -117,10 +118,10 @@ export class PredictionRoundController {
     const predictionRound = await prisma.$transaction(async (tx) => {
       // Redemption sweeps a Safe's entire condition. Serialize concurrent web
       // and agent requests on the club row before checking for an open round.
-      await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${club.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${clubId} FOR UPDATE`;
       const overlapping = await tx.predictionRound.findFirst({
         where: {
-          clubId: club.id,
+          clubId,
           conditionId: { equals: conditionId, mode: 'insensitive' },
           status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
         },
@@ -137,7 +138,7 @@ export class PredictionRoundController {
       // its full budget under the same club lock as the new commitments.
       const pending = await tx.ledgerEntry.findMany({
         where: {
-          clubId: club.id,
+          clubId,
           userId: { in: memberIds },
           asset: 'pUSD',
           type: 'COMMIT',
@@ -160,7 +161,7 @@ export class PredictionRoundController {
       }
       const created = await tx.predictionRound.create({
         data: {
-          clubId: club.id,
+          clubId,
           createdByUserId: adminUserId,
           conditionId: conditionId.toLowerCase(),
           marketId,
@@ -188,7 +189,7 @@ export class PredictionRoundController {
         activeMembers.map((member) => ({
           safeAddress: clubWalletByUser.get(member.userId)?.safeAddress ?? '',
           clubWalletId: clubWalletByUser.get(member.userId)?.id ?? null,
-          clubId: club.id,
+          clubId,
           userId: member.userId,
           predictionRoundId: created.id,
           type: 'COMMIT',
@@ -211,10 +212,10 @@ export class PredictionRoundController {
    */
   static async listPredictionRounds(input: ListPredictionRoundsInput) {
     const { clubSlug, page = 1, pageSize = 20, status } = input;
-    const club = await this.getClubOrThrow(clubSlug);
+    const clubId = await this.getClubIdOrThrow(clubSlug, input.viewerId);
 
     const skip = (page - 1) * pageSize;
-    const where: Record<string, unknown> = { clubId: club.id };
+    const where: Record<string, unknown> = { clubId };
 
     if (status) {
       where.status = status;
@@ -226,7 +227,23 @@ export class PredictionRoundController {
         skip,
         take: pageSize,
         orderBy: { createdAt: 'desc' },
-        include: {
+        select: {
+          id: true,
+          createdByUserId: true,
+          targetOutcome: true,
+          targetTokenId: true,
+          conditionId: true,
+          marketId: true,
+          marketSlug: true,
+          marketTitle: true,
+          commentary: true,
+          marketEndAt: true,
+          status: true,
+          outcome: true,
+          resolvedAt: true,
+          settledAt: true,
+          stakeTotal: true,
+          createdAt: true,
           _count: {
             select: { members: true },
           },
@@ -264,9 +281,9 @@ export class PredictionRoundController {
     };
   }
 
-  private static async getClubOrThrow(slug: string) {
+  private static async getClubIdOrThrow(slug: string, viewerId: string | null) {
     try {
-      return await ClubController.getBySlug(slug);
+      return await ClubController.getVisibleClubId(slug, viewerId);
     } catch (error) {
       if (error instanceof ClubError && error.code === 'NOT_FOUND') {
         throw new LedgerError('CLUB_NOT_FOUND', 'Club not found');

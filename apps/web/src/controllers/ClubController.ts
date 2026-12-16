@@ -1,4 +1,4 @@
-import { prisma } from '@prediction-club/db';
+import { prisma, type Prisma } from '@prediction-club/db';
 import { slugify } from '@prediction-club/shared';
 
 export interface CreateClubInput {
@@ -23,6 +23,15 @@ export interface UpdateClubInput {
   name: string;
   description?: string | null;
   isPublic: boolean;
+}
+
+// An inaccessible slug and an unknown slug both miss the same query.
+export function visibleClubWhere(slug: string, viewerId: string | null): Prisma.ClubWhereUniqueInput {
+  if (!viewerId) return { slug, isPublic: true };
+  return {
+    slug,
+    OR: [{ isPublic: true }, { members: { some: { userId: viewerId, status: 'ACTIVE' } } }],
+  };
 }
 
 export class ClubController {
@@ -159,12 +168,35 @@ export class ClubController {
     };
   }
 
-  /**
-   * Get a club by slug
-   */
-  static async getBySlug(slug: string) {
+  static async getVisibleClubId(slug: string, viewerId: string | null) {
     const club = await prisma.club.findUnique({
-      where: { slug },
+      where: visibleClubWhere(slug, viewerId),
+      select: { id: true },
+    });
+    if (!club) throw new ClubError('NOT_FOUND', 'Club not found');
+    return club.id;
+  }
+
+  static async getForViewer(slug: string, viewerId: string | null) {
+    const club = await this.getDetails(visibleClubWhere(slug, viewerId));
+    const member = club.members.some(({ userId }) => userId === viewerId);
+    return {
+      ...club,
+      members: club.members.map(({ role, user }) => ({
+        role,
+        user: { ...user, walletAddress: member ? user.walletAddress : null },
+      })),
+    };
+  }
+
+  // Internal callers authorize a separate wallet or admin operation against this roster.
+  static getBySlug(slug: string) {
+    return this.getDetails({ slug });
+  }
+
+  private static async getDetails(where: Prisma.ClubWhereUniqueInput) {
+    const club = await prisma.club.findUnique({
+      where,
       include: {
         members: {
           where: { status: 'ACTIVE' },
@@ -180,6 +212,7 @@ export class ClubController {
         predictionRounds: {
           orderBy: { createdAt: 'desc' },
           take: 10,
+          select: { id: true, marketTitle: true, status: true, stakeTotal: true },
         },
         _count: {
           select: {

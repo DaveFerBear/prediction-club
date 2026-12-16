@@ -1,7 +1,10 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { ClubController, LedgerController } from '@/controllers';
-import { apiResponse, validationError, serverError } from '@/lib/api';
+import { prisma } from '@prediction-club/db';
+import { sumLedgerAmounts } from '@prediction-club/shared';
+import { ClubController, ClubError } from '@/controllers';
+import { getCurrentUser } from '@/lib/auth';
+import { apiResponse, validationError, notFoundError, serverError } from '@/lib/api';
 
 const paramsSchema = z.object({
   slug: z.string().min(1),
@@ -9,7 +12,7 @@ const paramsSchema = z.object({
 
 /**
  * GET /api/clubs/:slug/balance
- * Public: Returns aggregate club balance and ledger history (all members).
+ * The chart needs amounts and round lifetimes, never account identifiers or receipts.
  */
 export async function GET(request: NextRequest, context: { params: unknown }) {
   try {
@@ -19,13 +22,32 @@ export async function GET(request: NextRequest, context: { params: unknown }) {
       return validationError(parsed.error.errors[0].message);
     }
 
-    const club = await ClubController.getBySlug(parsed.data.slug);
-
-    const history = await LedgerController.getClubLedgerHistory({ clubId: club.id });
-    const balance = history.reduce((sum, entry) => sum + BigInt(entry.amount), 0n).toString();
-
-    return apiResponse({ balance, history });
+    const viewer = await getCurrentUser(request);
+    const clubId = await ClubController.getVisibleClubId(parsed.data.slug, viewer?.id ?? null);
+    const entries = await prisma.ledgerEntry.findMany({
+      where: { clubId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        amount: true,
+        type: true,
+        createdAt: true,
+        predictionRoundId: true,
+        predictionRound: { select: { status: true, settledAt: true } },
+        metadata: true,
+      },
+    });
+    const history = entries.map(({ metadata, ...entry }) => ({
+      ...entry,
+      isCancellationReversal:
+        entry.type === 'ADJUSTMENT' &&
+        metadata !== null &&
+        typeof metadata === 'object' &&
+        !Array.isArray(metadata) &&
+        metadata.source === 'prediction-round-cancelled-reversal',
+    }));
+    return apiResponse({ balance: sumLedgerAmounts(entries), history });
   } catch (error) {
+    if (error instanceof ClubError && error.code === 'NOT_FOUND') return notFoundError('Club');
     console.error('Error fetching club balance:', error);
     return serverError();
   }

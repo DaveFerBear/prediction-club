@@ -2,7 +2,6 @@ import { prisma } from '@prediction-club/db';
 import { erc20Abi, parseEventLogs, type TransactionReceipt } from 'viem';
 import { getPusdTokenAddress } from '@/lib/polymarket';
 import type { Prisma } from '@prediction-club/db';
-import { sumLedgerAmounts } from '@prediction-club/shared';
 
 export class LedgerController {
   static async createEntries(
@@ -97,49 +96,6 @@ export class LedgerController {
     if (count === 1) return { duplicate: false };
     if (await alreadyRecorded()) return { duplicate: true };
     throw new LedgerError('DEPOSIT_CONFLICT', 'Could not reconcile the deposit.');
-  }
-
-  static async getUserLedgerHistory(input: { userId: string; clubId?: string }) {
-    const { userId, clubId } = input;
-    return prisma.ledgerEntry.findMany({
-      where: {
-        userId,
-        ...(clubId ? { clubId } : {}),
-      },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        predictionRound: true,
-        club: true,
-      },
-    });
-  }
-
-  static async getClubLedgerHistory(input: { clubId: string }) {
-    return prisma.ledgerEntry.findMany({
-      where: { clubId: input.clubId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        predictionRound: true,
-        club: true,
-      },
-    });
-  }
-
-  static async getUserClubBalance(input: { userId: string; clubId: string }) {
-    const { userId, clubId } = input;
-    const entries = await prisma.ledgerEntry.findMany({
-      where: { userId, clubId },
-      select: { amount: true },
-    });
-    return sumLedgerAmounts(entries);
-  }
-
-  static async getUserNetBalance(input: { userId: string }) {
-    const entries = await prisma.ledgerEntry.findMany({
-      where: { userId: input.userId },
-      select: { amount: true },
-    });
-    return sumLedgerAmounts(entries);
   }
 
   static async getClubActiveCommitVolume(input: { clubId: string }) {

@@ -188,9 +188,6 @@ yarn db:generate
 
 # Apply committed migrations to the shared Neon database
 yarn db:migrate
-
-# (Optional) Seed with test data
-yarn db:seed
 ```
 
 Do not use these unless you intentionally bring back a local database workflow:
@@ -201,6 +198,12 @@ yarn db:migrate:dev
 
 # Local-only escape hatch; requires ALLOW_PRISMA_DB_PUSH=1
 yarn db:push:unsafe
+```
+
+Demo fixtures are optional. Point `SEED_DATABASE_URL` at an **empty local database** with the schema already present. The seed command accepts only a PostgreSQL loopback URL with no query parameters. It ignores the shared `DATABASE_URL`, never deletes existing data and refuses to run twice on a populated database.
+
+```bash
+SEED_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/prediction_club yarn db:seed
 ```
 
 ### 4. Run Development Servers
@@ -269,7 +272,7 @@ yarn db:migration:create <name> # Generate a migration from the live Neon schema
 yarn db:migrate       # Apply committed migrations to the shared Neon database
 yarn db:migrate:dev   # Local-only migration generation; guarded against shared hosts
 yarn db:push:unsafe   # Local-only escape hatch for db push (requires ALLOW_PRISMA_DB_PUSH=1)
-yarn db:seed          # Seed database
+yarn db:seed          # Seed an empty local SEED_DATABASE_URL only
 yarn db:studio        # Open Prisma Studio
 yarn typecheck        # Run TypeScript checks
 yarn lint             # Run linting

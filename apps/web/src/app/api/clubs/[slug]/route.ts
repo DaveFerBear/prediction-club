@@ -11,7 +11,7 @@ import {
   unauthorizedError,
   serverError,
 } from '@/lib/api';
-import { requireAuth, AuthError } from '@/lib/auth';
+import { requireAuth, getCurrentUser, AuthError } from '@/lib/auth';
 import { computeClubPerformanceFromRounds, type RoundMemberLike, type OpenRoundMemberLike } from '@/lib/performance';
 import { fetchMidpointPrices } from '@/lib/polymarket-prices';
 
@@ -27,7 +27,8 @@ const updateClubSchema = z.object({
  */
 export async function GET(request: NextRequest, { params }: { params: { slug: string } }) {
   try {
-    const club = await ClubController.getBySlug(params.slug);
+    const viewer = await getCurrentUser(request);
+    const club = await ClubController.getForViewer(params.slug, viewer?.id ?? null);
     const activeCommittedVolume = await LedgerController.getClubActiveCommitVolume({
       clubId: club.id,
     });

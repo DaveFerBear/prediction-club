@@ -52,7 +52,7 @@ export interface ClubDetail {
     role: string;
     user: {
       id: string;
-      walletAddress: string;
+      walletAddress: string | null;
     };
   }>;
   predictionRounds: Array<{

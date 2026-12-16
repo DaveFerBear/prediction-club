@@ -10,12 +10,24 @@ export async function GET(request: NextRequest) {
     const wallets = await prisma.clubWallet.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: 'desc' },
-      include: {
+      select: {
+        id: true,
+        polymarketSafeAddress: true,
+        turnkeyWalletAddress: true,
+        provisioningStatus: true,
+        provisioningError: true,
+        isDisabled: true,
+        createdAt: true,
         club: {
           select: {
             id: true,
             name: true,
             slug: true,
+            isPublic: true,
+            members: {
+              where: { userId: user.id, status: 'ACTIVE' },
+              select: { id: true },
+            },
           },
         },
       },
@@ -47,7 +59,10 @@ export async function GET(request: NextRequest) {
     return apiResponse({
       wallets: wallets.map((wallet) => ({
         id: wallet.id,
-        club: wallet.club,
+        club:
+          wallet.club.isPublic || wallet.club.members.length > 0
+            ? { id: wallet.club.id, name: wallet.club.name, slug: wallet.club.slug }
+            : null,
         walletAddress: wallet.polymarketSafeAddress,
         turnkeyWalletAddress: wallet.turnkeyWalletAddress,
         provisioningStatus: wallet.provisioningStatus,

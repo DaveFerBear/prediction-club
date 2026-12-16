@@ -1,11 +1,14 @@
 import type { Metadata } from 'next';
 import { prisma } from '@prediction-club/db';
+import { visibleClubWhere } from '@/controllers/ClubController';
 import {
   computeClubPerformanceFromRounds,
   type RoundMemberLike,
   type OpenRoundMemberLike,
 } from '@/lib/performance';
 import { fetchMidpointPrices } from '@/lib/polymarket-prices';
+
+export const dynamic = 'force-dynamic';
 
 async function getClubReturn(clubId: string): Promise<string | null> {
   try {
@@ -70,7 +73,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   try {
     const club = await prisma.club.findUnique({
-      where: { slug: params.slug },
+      where: visibleClubWhere(params.slug, null),
       select: {
         id: true,
         name: true,

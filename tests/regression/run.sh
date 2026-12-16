@@ -28,7 +28,6 @@ pg_ctl -D "$dir/pg" -l "$dir/pg.log" -o "-h '' -k $dir -p 5432 -F" -w start >/de
 ) | psql -X -q -v ON_ERROR_STOP=1
 
 files=(tests/regression/*.test.cjs)
-if [[ ${1:-} == --acceptance ]]; then files=(tests/regression/acceptance.cjs); shift; fi
 for file in "${files[@]}"; do
   db=$(basename "$file" .cjs)
   createdb -T postgres "${db%.test}"

@@ -6,4 +6,4 @@ Run `yarn test` from the repository root with Node 22.12+, Yarn 1 and local Post
 
 Add integration files as `tests/regression/<name>.test.cjs` and require `./fixtures.cjs` first. Each file has a separate database containing one private club, an admin, a member, a nonmember and a pending prediction. Use `@/` for imports from the web workspace.
 
-During remediation, `yarn test:regression --acceptance` runs the 14 known failures separately.
+The ordinary suite includes the original failure cases, including concurrent deposits, private reads, misleading metrics, phantom exposure and worker queue starvation. The seed test starts with empty tables so it can check both initialization and repeat-run refusal.

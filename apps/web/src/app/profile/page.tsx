@@ -23,7 +23,7 @@ type ClubWalletSummary = {
     id: string;
     name: string;
     slug: string;
-  };
+  } | null;
   walletAddress: string | null;
   turnkeyWalletAddress: string;
   provisioningStatus: 'PENDING' | 'PROVISIONING' | 'READY' | 'FAILED';
@@ -246,8 +246,10 @@ export default function ProfilePage() {
                     <div key={wallet.id} className="rounded-lg border p-4">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="font-medium">{wallet.club.name}</div>
-                          <div className="text-xs text-muted-foreground">/{wallet.club.slug}</div>
+                          <div className="font-medium">{wallet.club?.name ?? 'Private club'}</div>
+                          {wallet.club && (
+                            <div className="text-xs text-muted-foreground">/{wallet.club.slug}</div>
+                          )}
                         </div>
                         <Badge variant={wallet.isDisabled ? 'destructive' : 'secondary'}>
                           {wallet.isDisabled ? 'Disabled' : 'Active'}
