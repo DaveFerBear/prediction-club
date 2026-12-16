@@ -43,6 +43,7 @@ const users = ['admin', 'member', 'visitor'];
 const clubId = ctx.params.slug;
 before(async () => {
   assert.equal(await db.club.count(), 0, 'Requires a brand-new fixture database');
+  if (database === 'seed') return; // Exercise the demo seed on an empty fixture.
   await db.user.createMany({
     data: users.map((id, i) => ({
       id,

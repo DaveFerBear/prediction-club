@@ -1,20 +1,22 @@
-import path from 'path';
 import { createHash } from 'crypto';
-import { config as loadEnv } from 'dotenv';
-import { PrismaClient, LedgerEntryType, type PredictionRoundStatus } from '@prisma/client';
+import { PrismaClient, LedgerEntryType, type PredictionRoundStatus, type Prisma } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 
-const localEnvPath = path.resolve(process.cwd(), '.env');
-const rootEnvPath = path.resolve(process.cwd(), '../../.env');
-loadEnv({ path: localEnvPath });
-loadEnv({ path: rootEnvPath });
-
-if (!process.env.DATABASE_URL) {
-  throw new Error('DATABASE_URL is required in the environment.');
+// The regular DATABASE_URL can point at the shared database. Never inherit it for demos.
+export function localSeedTarget(value: string | undefined) {
+  if (!value) throw new Error('Set SEED_DATABASE_URL to an empty local PostgreSQL database.');
+  if (!URL.canParse(value)) throw new Error('SEED_DATABASE_URL is not a valid database URL.');
+  const url = new URL(value);
+  if (
+    !['postgresql:', 'postgres:'].includes(url.protocol) ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+    !/^\/[a-zA-Z0-9_-]+$/.test(url.pathname) ||
+    url.search || url.hash
+  ) {
+    throw new Error('Seeding requires a loopback PostgreSQL URL without connection overrides.');
+  }
+  return url.toString();
 }
-
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
-const prisma = new PrismaClient({ adapter });
 
 const SEED_TAG = 'seed:v2';
 
@@ -384,15 +386,11 @@ function groupByClub<T extends { clubSlug: string }>(items: T[]) {
   return map;
 }
 
-async function ensureUsers() {
+async function seedUsers(prisma: Prisma.TransactionClient) {
   const results = new Map<string, string>();
   for (const user of users) {
-    const record = await prisma.user.upsert({
-      where: { walletAddress: user.walletAddress },
-      update: {
-        email: user.email,
-      },
-      create: {
+    const record = await prisma.user.create({
+      data: {
         email: user.email,
         walletAddress: user.walletAddress,
       },
@@ -402,7 +400,7 @@ async function ensureUsers() {
   return results;
 }
 
-async function ensureClubs(userIds: Map<string, string>) {
+async function seedClubs(prisma: Prisma.TransactionClient, userIds: Map<string, string>) {
   const results = new Map<string, string>();
   for (const club of clubs) {
     const adminWallet = club.members.find((member) => member.role === 'ADMIN')?.wallet;
@@ -410,15 +408,8 @@ async function ensureClubs(userIds: Map<string, string>) {
     if (!adminUserId) {
       throw new Error(`Missing admin user for club ${club.slug}`);
     }
-    const record = await prisma.club.upsert({
-      where: { slug: club.slug },
-      update: {
-        name: club.name,
-        description: club.description,
-        isPublic: club.isPublic,
-        createdByUserId: adminUserId,
-      },
-      create: {
+    const record = await prisma.club.create({
+      data: {
         name: club.name,
         slug: club.slug,
         description: club.description,
@@ -431,25 +422,19 @@ async function ensureClubs(userIds: Map<string, string>) {
   return results;
 }
 
-async function ensureMemberships(userIds: Map<string, string>, clubIds: Map<string, string>) {
+async function seedMemberships(
+  prisma: Prisma.TransactionClient,
+  userIds: Map<string, string>,
+  clubIds: Map<string, string>
+) {
   for (const club of clubs) {
     const clubId = clubIds.get(club.slug);
     if (!clubId) continue;
     for (const member of club.members) {
       const userId = userIds.get(member.wallet);
       if (!userId) continue;
-      await prisma.clubMember.upsert({
-        where: {
-          clubId_userId: {
-            clubId,
-            userId,
-          },
-        },
-        update: {
-          role: member.role,
-          status: 'ACTIVE',
-        },
-        create: {
+      await prisma.clubMember.create({
+        data: {
           clubId,
           userId,
           role: member.role,
@@ -460,17 +445,11 @@ async function ensureMemberships(userIds: Map<string, string>, clubIds: Map<stri
   }
 }
 
-async function resetClubActivity(clubIds: Map<string, string>) {
-  const clubIdList = Array.from(clubIds.values());
-  if (clubIdList.length === 0) return;
-  await prisma.ledgerEntry.deleteMany({ where: { clubId: { in: clubIdList } } });
-  await prisma.predictionRoundMember.deleteMany({
-    where: { predictionRound: { clubId: { in: clubIdList } } },
-  });
-  await prisma.predictionRound.deleteMany({ where: { clubId: { in: clubIdList } } });
-}
-
-async function seedPredictionRounds(userIds: Map<string, string>, clubIds: Map<string, string>) {
+async function seedPredictionRounds(
+  prisma: Prisma.TransactionClient,
+  userIds: Map<string, string>,
+  clubIds: Map<string, string>
+) {
   const roundsByClub = groupByClub(rounds);
   const adminByClub = new Map<string, string>();
   for (const club of clubs) {
@@ -572,7 +551,11 @@ async function seedPredictionRounds(userIds: Map<string, string>, clubIds: Map<s
   }
 }
 
-async function seedDeposits(userIds: Map<string, string>, clubIds: Map<string, string>) {
+async function seedDeposits(
+  prisma: Prisma.TransactionClient,
+  userIds: Map<string, string>,
+  clubIds: Map<string, string>
+) {
   const deposits: SeedDeposit[] = [
     // Signal Room base funding
     { clubSlug: 'signal-room', wallet: users[0].walletAddress, amount: 600, createdAt: '2024-01-05' },
@@ -613,24 +596,27 @@ async function seedDeposits(userIds: Map<string, string>, clubIds: Map<string, s
   });
 }
 
-async function main() {
-  console.log('Seeding database...');
-
-  const userIds = await ensureUsers();
-  const clubIds = await ensureClubs(userIds);
-  await ensureMemberships(userIds, clubIds);
-  await resetClubActivity(clubIds);
-  await seedDeposits(userIds, clubIds);
-  await seedPredictionRounds(userIds, clubIds);
-
-  console.log('Seeding complete!');
+export async function seedDemo(client: PrismaClient) {
+  await client.$transaction(async (tx) => {
+    if ((await tx.user.count()) || (await tx.club.count())) {
+      throw new Error('Demo data requires an empty database. No records were changed.');
+    }
+    const userIds = await seedUsers(tx);
+    const clubIds = await seedClubs(tx, userIds);
+    await seedMemberships(tx, userIds, clubIds);
+    await seedDeposits(tx, userIds, clubIds);
+    await seedPredictionRounds(tx, userIds, clubIds);
+  }, { timeout: 30000 });
 }
 
-main()
-  .catch((error) => {
-    console.error(error);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+if (require.main === module) {
+  const connectionString = localSeedTarget(process.env.SEED_DATABASE_URL);
+  const client = new PrismaClient({adapter: new PrismaPg({connectionString})});
+  seedDemo(client)
+    .then(() => console.log('Demo seed complete.'))
+    .catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    })
+    .finally(() => client.$disconnect());
+}
