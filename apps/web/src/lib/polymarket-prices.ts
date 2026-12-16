@@ -1,10 +1,24 @@
-import { ClobClient } from '@polymarket/clob-client';
+import { ClobClient } from '@polymarket/clob-client-v2';
 import { POLYMARKET_CHAIN_ID, POLYMARKET_CLOB_URL } from './polymarket';
 
 type CacheEntry = {
   midpoint: string;
   fetchedAt: number;
 };
+
+export function createMarketDataClient() {
+  return new ClobClient({ host: POLYMARKET_CLOB_URL, chain: POLYMARKET_CHAIN_ID });
+}
+
+export function readPrice(value: unknown, field: 'mid' | 'price') {
+  const price =
+    value && typeof value === 'object' && field in value
+      ? (value as Record<string, unknown>)[field]
+      : value;
+  if (typeof price !== 'string' && typeof price !== 'number') return null;
+  const numeric = Number(price);
+  return String(price).trim() && numeric >= 0 && numeric <= 1 ? String(price) : null;
+}
 
 const CACHE_TTL_MS = 30_000;
 const cache = new Map<string, CacheEntry>();
@@ -17,9 +31,7 @@ const cache = new Map<string, CacheEntry>();
  * - Uses Promise.allSettled so partial failures don't block the rest.
  * - Returns an empty map on total failure (graceful degradation).
  */
-export async function fetchMidpointPrices(
-  tokenIds: string[]
-): Promise<Map<string, string>> {
+export async function fetchMidpointPrices(tokenIds: string[]): Promise<Map<string, string>> {
   const now = Date.now();
   const unique = [...new Set(tokenIds)];
   const result = new Map<string, string>();
@@ -36,7 +48,7 @@ export async function fetchMidpointPrices(
 
   if (uncached.length === 0) return result;
 
-  const clobClient = new ClobClient(POLYMARKET_CLOB_URL, POLYMARKET_CHAIN_ID);
+  const clobClient = createMarketDataClient();
   const settled = await Promise.allSettled(
     uncached.map(async (tokenId) => {
       const midpoint = await clobClient.getMidpoint(tokenId);
@@ -52,15 +64,8 @@ export async function fetchMidpointPrices(
       continue;
     }
     const { tokenId, midpoint: raw } = outcome.value;
-    if (raw == null || raw === '') continue;
-    // ClobClient.getMidpoint() may return a string or an object like { mid: "0.55" }
-    const midpoint =
-      typeof raw === 'string'
-        ? raw
-        : raw && typeof raw === 'object' && 'mid' in raw
-          ? (raw as { mid: string }).mid
-          : null;
-    if (midpoint == null || midpoint === '') continue;
+    const midpoint = readPrice(raw, 'mid');
+    if (midpoint === null) continue;
     cache.set(tokenId, { midpoint, fetchedAt: now });
     result.set(tokenId, midpoint);
   }

@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { GammaController } from '@/controllers';
+import { GammaController, isCtfMarket } from '@/controllers/GammaController';
 import { apiResponse, serverError } from '@/lib/api';
 
 /**
@@ -41,18 +41,9 @@ export async function GET(request: NextRequest) {
       slug,
       id,
     });
-    const filtered = q
-      ? markets.filter((item) => {
-          const title = (item as { question?: string; title?: string; slug?: string }).question
-            ?? (item as { question?: string; title?: string; slug?: string }).title
-            ?? (item as { question?: string; title?: string; slug?: string }).slug
-            ?? '';
-          return title.toLowerCase().includes(q.toLowerCase());
-        })
-      : markets;
     return apiResponse({
       mode: 'markets',
-      items: filtered,
+      items: markets.filter(isCtfMarket),
       pagination: {
         limit,
         offset,

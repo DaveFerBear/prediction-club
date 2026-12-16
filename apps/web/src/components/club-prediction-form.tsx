@@ -108,7 +108,7 @@ function predictionFormReducer(
   }
 }
 
-function formatUsdc(value: number) {
+function formatPusd(value: number) {
   if (!Number.isFinite(value)) return '0.00';
   return value.toFixed(2);
 }
@@ -261,8 +261,8 @@ export function ClubPredictionForm({
   const { fetchMarketDetails } = useMarketDetails();
   const { query, setQuery, searching, error, results, runSearch } = useMarketSearch();
   const { wallet: clubWallet, isLoading: isWalletLoading } = useClubWallet(clubSlug);
-  const walletBalanceRaw = clubWallet?.balance ?? '0';
-  const balanceDisplay = formatUsdc(Number(walletBalanceRaw) / 1_000_000);
+  const walletBalanceRaw = clubWallet?.pUsdBalance ?? '0';
+  const balanceDisplay = formatPusd(Number(walletBalanceRaw) / 1_000_000);
 
   const members = club.members ?? [];
   const isAdmin = useMemo(() => {
@@ -414,6 +414,8 @@ export function ClubPredictionForm({
 
   const canSubmit =
     isAdmin &&
+    clubWallet?.automationReady &&
+    Number(state.betAmount) <= Number(walletBalanceRaw) / 1_000_000 &&
     state.tag !== 'submitting' &&
     !!state.selectedMarket &&
     !!state.selectedOutcome &&
@@ -466,7 +468,7 @@ export function ClubPredictionForm({
     }
 
     if (BigInt(commitAmount) < 1_000_000n) {
-      dispatch({ type: 'submitError', message: 'Minimum order amount is 1.00 USDC.' });
+      dispatch({ type: 'submitError', message: 'Minimum order amount is 1.00 pUSD.' });
       return;
     }
 
@@ -831,7 +833,7 @@ export function ClubPredictionForm({
               <div className="flex flex-1 items-center">
                 <span>Bet amount</span>
                 <span className="ml-auto text-right text-xs text-muted-foreground">
-                  {state.betAmount.trim() ? `${state.betAmount} USDC` : 'Enter amount'}
+                  {state.betAmount.trim() ? `${state.betAmount} pUSD` : 'Enter amount'}
                 </span>
               </div>
             </AccordionTrigger>
@@ -844,7 +846,7 @@ export function ClubPredictionForm({
               {state.selectedOutcome && (
                 <div className="space-y-3">
                   <div className="space-y-2">
-                    <label className="text-sm font-medium">Bet amount (USDC)</label>
+                    <label className="text-sm font-medium">Bet amount (pUSD)</label>
                     <div className="space-y-3">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                         <div className="flex-1 space-y-2">
@@ -858,7 +860,7 @@ export function ClubPredictionForm({
                               const nextValue = value[0] ?? minBet;
                               dispatch({
                                 type: 'setBetAmount',
-                                amount: formatUsdc(nextValue),
+                                amount: formatPusd(nextValue),
                               });
                             }}
                           />
@@ -867,9 +869,9 @@ export function ClubPredictionForm({
                             <span>
                               {isWalletLoading
                                 ? 'Checking wallet...'
-                                : `Available: ${balanceDisplay} USDC`}
+                                : `Safe balance: ${balanceDisplay} pUSD`}
                             </span>
-                            <span>${formatUsdc(sliderMax)}</span>
+                            <span>${formatPusd(sliderMax)}</span>
                           </div>
                           {!isWalletLoading && maxBalance > 0 && (
                             <div className="text-xs text-muted-foreground">
@@ -901,6 +903,11 @@ export function ClubPredictionForm({
                       className="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
                   </div>
+                  {!isWalletLoading && !clubWallet?.automationReady ? (
+                    <p className="text-sm text-muted-foreground">Check pUSD approvals in the club treasury.</p>
+                  ) : numericBet > maxBalance ? (
+                    <p className="text-sm text-muted-foreground">Insufficient pUSD in the club wallet.</p>
+                  ) : null}
                   <Button type="submit" disabled={!canSubmit}>
                     {state.tag === 'submitting' ? 'Creating...' : 'Create Prediction'}
                   </Button>

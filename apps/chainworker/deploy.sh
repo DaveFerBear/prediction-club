@@ -8,11 +8,11 @@ cd "$REPO_ROOT"
 
 DEPLOY_ENV_FILE="${DEPLOY_ENV_FILE:-${SCRIPT_DIR}/.env}"
 if [[ -f "$DEPLOY_ENV_FILE" ]]; then
-  echo "[deploy] Loading env from $DEPLOY_ENV_FILE"
-  set -a
-  # shellcheck disable=SC1090
-  source "$DEPLOY_ENV_FILE"
-  set +a
+  settings="$(node "$SCRIPT_DIR/scripts/generate-env.js" --settings "$DEPLOY_ENV_FILE")"
+  while IFS= read -r setting; do
+    name="${setting%%=*}"
+    if [[ -n "$name" && -z "${!name:-}" ]]; then export "$setting"; fi
+  done <<< "$settings"
 fi
 
 require_var() {
@@ -28,11 +28,6 @@ command -v gcloud >/dev/null 2>&1 || {
   exit 1
 }
 
-command -v docker >/dev/null 2>&1 || {
-  echo "[deploy] docker is required but was not found in PATH." >&2
-  exit 1
-}
-
 GCP_ARTIFACT_REGION="${GCP_ARTIFACT_REGION:-us-central1}"
 GCP_ARTIFACT_REPO="${GCP_ARTIFACT_REPO:-prediction-club}"
 GCP_IMAGE_NAME="${GCP_IMAGE_NAME:-prediction-chainworker}"
@@ -42,17 +37,20 @@ SKIP_BUILD_PUSH="${SKIP_BUILD_PUSH:-false}"
 GCP_VM_USER="${GCP_VM_USER:-}"
 SERVICE_NAME="${SERVICE_NAME:-prediction-chainworker}"
 CHAINWORKER_ENV_FILE="${CHAINWORKER_ENV_FILE:-${SCRIPT_DIR}/.env}"
-REMOTE_ENV_FILE="${REMOTE_ENV_FILE:-/tmp/${SERVICE_NAME}.env}"
 REMOTE_DOCKER_USE_SUDO="${REMOTE_DOCKER_USE_SUDO:-false}"
 
 require_var "GCP_PROJECT_ID"
 require_var "GCP_ZONE"
 require_var "GCP_VM_NAME"
 
-if [[ ! -f "$CHAINWORKER_ENV_FILE" ]]; then
-  echo "[deploy] Env file not found: $CHAINWORKER_ENV_FILE" >&2
+if [[ ! "$SERVICE_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+  echo "[deploy] Invalid SERVICE_NAME" >&2
   exit 1
 fi
+docker_env="$(mktemp)"
+trap 'rm -f "$docker_env"' EXIT
+node "$SCRIPT_DIR/scripts/generate-env.js" --docker "$CHAINWORKER_ENV_FILE" "$docker_env"
+echo "[deploy] Mode: $(sed -n 's/^CHAINWORKER_MODE=//p' "$docker_env")"
 
 TARGET_HOST="$GCP_VM_NAME"
 if [[ -n "$GCP_VM_USER" ]]; then
@@ -69,42 +67,30 @@ echo "[deploy] Build platform: $DOCKER_BUILD_PLATFORM"
 echo "[deploy] Skip build/push: $SKIP_BUILD_PUSH"
 
 echo "[deploy] Checking Docker availability on VM"
-if [[ "$REMOTE_DOCKER_USE_SUDO" == "true" ]]; then
-  if ! gcloud compute ssh "$TARGET_HOST" \
-    --zone="$GCP_ZONE" \
-    --project="$GCP_PROJECT_ID" \
-    --command "command -v docker >/dev/null 2>&1 || sudo -n command -v docker >/dev/null 2>&1"; then
-    echo "[deploy] Docker is not available on the VM. Install Docker first, or ensure sudo can run docker non-interactively." >&2
-    exit 1
-  fi
-else
-  if ! gcloud compute ssh "$TARGET_HOST" \
-    --zone="$GCP_ZONE" \
-    --project="$GCP_PROJECT_ID" \
-    --command "command -v docker >/dev/null 2>&1"; then
-    echo "[deploy] Docker is not available on the VM PATH. Install Docker or set REMOTE_DOCKER_USE_SUDO=true." >&2
-    exit 1
-  fi
+docker_check='docker info >/dev/null'
+if [[ "$REMOTE_DOCKER_USE_SUDO" == true ]]; then
+  docker_check='sudo -n docker info >/dev/null'
 fi
+gcloud compute ssh "$TARGET_HOST" --zone="$GCP_ZONE" --project="$GCP_PROJECT_ID" \
+  --command "$docker_check"
 
-if ! gcloud artifacts repositories describe \
-  "$GCP_ARTIFACT_REPO" \
-  --location="$GCP_ARTIFACT_REGION" \
-  --project="$GCP_PROJECT_ID" >/dev/null 2>&1; then
-  echo "[deploy] Creating missing Artifact Registry repo: $GCP_ARTIFACT_REPO"
-  gcloud artifacts repositories create "$GCP_ARTIFACT_REPO" \
+if [[ "$SKIP_BUILD_PUSH" == true ]]; then
+  echo "[deploy] Reusing existing image: $IMAGE_URI"
+else
+  command -v docker >/dev/null || { echo '[deploy] Local Docker is required to build.' >&2; exit 1; }
+  if ! gcloud artifacts repositories describe \
+    "$GCP_ARTIFACT_REPO" \
     --location="$GCP_ARTIFACT_REGION" \
-    --repository-format=docker \
-    --description="Prediction Club container images" \
-    --project="$GCP_PROJECT_ID"
-fi
-
-echo "[deploy] Configuring docker auth for Artifact Registry"
-gcloud auth configure-docker "${REGISTRY_HOST}" --quiet
-
-if [[ "$SKIP_BUILD_PUSH" == "true" ]]; then
-  echo "[deploy] Skipping image build/push and using existing image: $IMAGE_URI"
-else
+    --project="$GCP_PROJECT_ID" >/dev/null 2>&1; then
+    echo "[deploy] Creating missing Artifact Registry repo: $GCP_ARTIFACT_REPO"
+    gcloud artifacts repositories create "$GCP_ARTIFACT_REPO" \
+      --location="$GCP_ARTIFACT_REGION" \
+      --repository-format=docker \
+      --description="Prediction Club container images" \
+      --project="$GCP_PROJECT_ID"
+  fi
+  echo "[deploy] Configuring docker auth for Artifact Registry"
+  gcloud auth configure-docker "${REGISTRY_HOST}" --quiet
   if docker buildx version >/dev/null 2>&1; then
     echo "[deploy] Building and pushing image via buildx"
     docker buildx build \
@@ -121,43 +107,60 @@ else
   fi
 fi
 
-echo "[deploy] Uploading env file to VM: $CHAINWORKER_ENV_FILE -> $REMOTE_ENV_FILE"
-gcloud compute scp "$CHAINWORKER_ENV_FILE" "${TARGET_HOST}:${REMOTE_ENV_FILE}" \
-  --zone="$GCP_ZONE" \
-  --project="$GCP_PROJECT_ID"
-
-echo "[deploy] Updating running container on VM"
-gcloud compute ssh "$TARGET_HOST" \
-  --zone="$GCP_ZONE" \
-  --project="$GCP_PROJECT_ID" \
-  --command "bash -s" <<EOF
-set -euo pipefail
-
-DOCKER_BIN="docker"
-if [[ "${REMOTE_DOCKER_USE_SUDO}" == "true" ]]; then
-  DOCKER_BIN="sudo docker"
-fi
-
-command -v gcloud >/dev/null 2>&1 || {
-  echo "[deploy] gcloud is required on the VM for Artifact Registry auth." >&2
-  exit 1
+# SSH stdin carries only the normalized literal env file. It never becomes shell
+# source, a command argument, or a predictable file left behind on the VM.
+printf -v remote_vars 'registry=%q image=%q service=%q use_sudo=%q' \
+  "$REGISTRY_HOST" "$IMAGE_URI" "$SERVICE_NAME" "$REMOTE_DOCKER_USE_SUDO"
+remote_script="$(cat <<'REMOTE'
+set -eu
+docker_cmd() {
+  if [ "$use_sudo" = true ]; then sudo -n docker "$@"; else docker "$@"; fi
 }
+umask 077
+env_file="$(mktemp)"
+candidate=""
+cleanup() {
+  rm -f "$env_file"
+  if [ -n "$candidate" ]; then docker_cmd rm "$candidate" >/dev/null || true; fi
+}
+trap cleanup EXIT
+cat > "$env_file"
+gcloud auth print-access-token | docker_cmd login -u oauth2accesstoken --password-stdin "https://$registry" >/dev/null
+docker_cmd pull "$image"
 
-gcloud auth print-access-token | \$DOCKER_BIN login -u oauth2accesstoken --password-stdin "https://${REGISTRY_HOST}" >/dev/null
-
-\$DOCKER_BIN pull "${IMAGE_URI}"
-
-if \$DOCKER_BIN ps -a --format '{{.Names}}' | grep -qx "${SERVICE_NAME}"; then
-  \$DOCKER_BIN rm -f "${SERVICE_NAME}"
+# A legacy tag could otherwise ignore settlement-only and place new orders.
+modes="$(docker_cmd image inspect --format '{{ index .Config.Labels "club.prediction.chainworker.modes" }}' "$image")"
+if [ "$modes" != "settlement-only,full" ]; then
+  echo "[deploy] Image does not advertise worker mode support. Build the current Dockerfile." >&2
+  exit 1
 fi
+candidate="$(docker_cmd create --restart unless-stopped \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+  --env-file "$env_file" "$image")"
+rm -f "$env_file"
 
-\$DOCKER_BIN run -d \
-  --name "${SERVICE_NAME}" \
-  --restart unless-stopped \
-  --env-file "${REMOTE_ENV_FILE}" \
-  "${IMAGE_URI}"
+# Validate the replacement before stopping the running worker. Never overlap.
+if docker_cmd container inspect "$service" >/dev/null 2>&1; then
+  docker_cmd stop --time 90 "$service"
+  docker_cmd rm "$service"
+fi
+docker_cmd rename "$candidate" "$service"
+candidate=""
+docker_cmd start "$service"
 
-\$DOCKER_BIN image prune -f >/dev/null 2>&1 || true
-EOF
+for attempt in $(seq 1 40); do
+  health="$(docker_cmd container inspect --format '{{.State.Health.Status}}' "$service")"
+  if [ "$health" = healthy ]; then exit 0; fi
+  if [ "$health" != starting ]; then break; fi
+  sleep 5
+done
+echo "[deploy] Worker heartbeat check failed. Inspect the container logs." >&2
+exit 1
+REMOTE
+)"
 
-echo "[deploy] Done."
+echo "[deploy] Updating worker and waiting for a heartbeat"
+gcloud compute ssh "$TARGET_HOST" --zone="$GCP_ZONE" --project="$GCP_PROJECT_ID" \
+  --command "$remote_vars
+$remote_script" < "$docker_env"
+echo "[deploy] Worker is healthy."

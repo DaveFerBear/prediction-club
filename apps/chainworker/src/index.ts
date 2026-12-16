@@ -1,6 +1,15 @@
 import path from 'path';
+import {
+  installWorkerLogging,
+  failureSummary,
+  recordHeartbeat,
+  redeemMembers,
+  workerMode,
+} from './worker-state';
 import { config as loadEnv } from 'dotenv';
 import type { PrismaClient } from '@prediction-club/db';
+import { cancellationReason } from './controllers/ctf-order';
+import { listEligibleRounds, OrderEligibilityError } from './controllers/order-eligibility';
 
 const localEnvPath = path.resolve(process.cwd(), '.env');
 const rootEnvPath = path.resolve(process.cwd(), '../../.env');
@@ -35,6 +44,7 @@ function assertCriticalEnv() {
 }
 
 assertCriticalEnv();
+installWorkerLogging();
 
 function readPositiveNumber(name: string, fallback: number) {
   const raw = process.env[name];
@@ -47,6 +57,7 @@ function readPositiveNumber(name: string, fallback: number) {
   return value;
 }
 
+const mode = workerMode(process.env.CHAINWORKER_MODE);
 const pollIntervalMs = readPositiveNumber('CHAINWORKER_POLL_INTERVAL_MS', 30_000);
 const batchSize = readPositiveNumber('CHAINWORKER_BATCH_SIZE', 25);
 
@@ -73,17 +84,47 @@ process.on('SIGINT', () => requestShutdown('SIGINT'));
 process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 
 async function runOnce() {
-  const executionRounds = await ChainWorkerDBController.listRoundsToExecute(batchSize);
+  let failures = 0;
+  const executionRounds = await listEligibleRounds(mode, () =>
+    ChainWorkerDBController.listRoundsToExecute(batchSize)
+  ).catch((error: unknown) => {
+    failures++;
+    console.error('[chainworker] Skipping new orders:', failureSummary(error));
+    return [];
+  });
   if (executionRounds.length > 0) {
-    for (const round of executionRounds) {
+    execution: for (const round of executionRounds) {
       if (shutdownState.requested) break;
       if (!round.targetTokenId) {
+        failures++;
         console.error(`[chainworker] Round ${round.id} missing targetTokenId; cannot execute.`);
         continue;
       }
 
       try {
         const members = await ChainWorkerDBController.getRoundMembers(round.id);
+        if (!members.length) throw new Error('Empty pending round');
+        if (
+          members.some((m) =>
+            m.orderId ? m.orderStatus?.toLowerCase() !== 'matched' : m.orderStatus !== null
+          )
+        ) {
+          throw new Error('Unconfirmed submission, review the order before retrying');
+        }
+        if (members.every((member) => member.orderId)) {
+          await ChainWorkerDBController.markRoundCommitted(round.id);
+          continue;
+        }
+        if (round.marketEndAt && round.marketEndAt.getTime() <= Date.now()) {
+          if (members.some((member) => member.orderId)) {
+            throw new Error('Expired round with partial execution, review required');
+          }
+          await ChainWorkerDBController.cancelRoundAndRevertCommits(
+            round.id,
+            'Market expired before submission'
+          );
+          continue;
+        }
         const invalidMembers = members
           .map((member) => ({
             member,
@@ -94,7 +135,13 @@ async function runOnce() {
           const details = invalidMembers
             .map(({ member, missing }) => `${member.userId} (${missing.join(', ')})`)
             .join('; ');
-          await ChainWorkerDBController.markRoundCancelled(round.id);
+          if (members.some((member) => member.orderId)) {
+            throw new Error('Partially executed round missing prerequisites, review required');
+          }
+          await ChainWorkerDBController.cancelRoundAndRevertCommits(
+            round.id,
+            'Missing execution prerequisites'
+          );
           console.warn(
             `[chainworker] Round ${round.id} cancelled due to missing execution prerequisites: ${details}`
           );
@@ -102,47 +149,55 @@ async function runOnce() {
         }
 
         let allSucceeded = true;
-        let placedOrderThisRun = false;
-        let cancelPendingRoundReason: string | null = null;
+        let cancellation: { reason: string; submittedId?: string } | null = null;
         for (const member of members) {
           if (member.orderId) {
             continue;
           }
+          let submitted = false;
           try {
             const order = await PolymarketController.placeMarketOrder({
               tokenId: round.targetTokenId,
+              conditionId: round.conditionId,
+              targetOutcome: round.targetOutcome,
+              beforeSubmit: async () => {
+                await ChainWorkerDBController.claimOrder(member.id);
+                submitted = true;
+              },
               commitAmount: member.commitAmount,
               member,
             });
             await ChainWorkerDBController.updateMemberOrder(member.id, order);
             member.orderId = order.orderId;
-            placedOrderThisRun = true;
+            if (!order.orderId || order.orderStatus?.toLowerCase() !== 'matched') {
+              throw new Error('CLOB did not confirm a matched order, review required');
+            }
           } catch (error) {
             allSucceeded = false;
             console.error(
               `[chainworker] Round ${round.id} order failed for member ${member.userId}:`,
-              error
+              failureSummary(error)
             );
 
-            if (
-              !placedOrderThisRun &&
-              members.every((candidate) => !candidate.orderId) &&
-              PolymarketController.isNoMatchOrderError(error)
-            ) {
-              cancelPendingRoundReason =
-                'order book had no fillable liquidity (no match) before first execution';
+            const reason = cancellationReason(error, members, submitted);
+            if (reason) {
+              cancellation = { reason, submittedId: submitted ? member.id : undefined };
               break;
             }
+            failures++;
+            if (error instanceof OrderEligibilityError) break execution;
+            break;
           }
         }
 
-        if (cancelPendingRoundReason) {
+        if (cancellation) {
           await ChainWorkerDBController.cancelRoundAndRevertCommits(
             round.id,
-            cancelPendingRoundReason
+            cancellation.reason,
+            cancellation.submittedId
           );
           console.warn(
-            `[chainworker] Round ${round.id} cancelled and commits reversed: ${cancelPendingRoundReason}`
+            `[chainworker] Round ${round.id} cancelled and commits reversed: ${cancellation.reason}`
           );
           continue;
         }
@@ -153,7 +208,8 @@ async function runOnce() {
           console.log(`[chainworker] Round ${round.id} committed.`);
         }
       } catch (error) {
-        console.error(`[chainworker] Round ${round.id} execution failed:`, error);
+        failures++;
+        console.error(`[chainworker] Round ${round.id} execution failed:`, failureSummary(error));
       }
     }
   }
@@ -169,28 +225,29 @@ async function runOnce() {
         continue;
       }
 
-      const resolvedOutcome = resolution.outcome ?? round.outcome ?? null;
+      const resolvedOutcome = resolution.outcome;
       if (!resolvedOutcome) {
+        failures++;
         console.warn(
-            `[chainworker] Round ${round.id} resolved without outcome for ${round.conditionId}; skipping settlement until outcome is available.`
+          `[chainworker] Round ${round.id} resolved without outcome for ${round.conditionId}; skipping settlement until outcome is available.`
         );
         continue;
       }
 
       await ChainWorkerDBController.markRoundResolved(round.id, {
         outcome: resolvedOutcome,
-        resolvedAt: resolution.resolvedAt ?? null,
+        resolvedAt: resolution.resolvedAt ?? round.resolvedAt,
       });
       console.log(`[chainworker] Round ${round.id} resolved.`);
     } catch (error) {
-      console.error(`[chainworker] Round ${round.id} failed to resolve:`, error);
+      failures++;
+      console.error(`[chainworker] Round ${round.id} failed to resolve:`, failureSummary(error));
     }
   }
 
   const roundsToRedeem = await ChainWorkerDBController.listRoundsToRedeem(batchSize);
   if (executionRounds.length === 0 && roundsToResolve.length === 0 && roundsToRedeem.length === 0) {
-    console.log('[chainworker] No actionable rounds found.');
-    return;
+    return failures;
   }
 
   for (const round of roundsToRedeem) {
@@ -202,8 +259,9 @@ async function runOnce() {
         continue;
       }
 
-      const resolvedOutcome = resolution.outcome ?? round.outcome ?? null;
+      const resolvedOutcome = resolution.outcome;
       if (!resolvedOutcome) {
+        failures++;
         console.warn(
           `[chainworker] Round ${round.id} resolved without outcome for ${round.conditionId}; skipping redemption until outcome is available.`
         );
@@ -212,11 +270,15 @@ async function runOnce() {
 
       const members = await ChainWorkerDBController.getRoundMembers(round.id);
       if (members.length === 0) {
+        failures++;
         console.log(`[chainworker] Round ${round.id} has no members to settle.`);
         continue;
       }
 
       if (!PolymarketController.isWinningResolution(round, resolution)) {
+        if (members.some((member) => member.redemptionTxHash || member.redeemedAt)) {
+          throw new Error('Zero payout conflicts with saved redemption');
+        }
         const payouts = members.map((member) => ({
           userId: member.userId,
           payoutAmount: '0',
@@ -229,7 +291,7 @@ async function runOnce() {
           payouts,
           {
             outcome: resolvedOutcome,
-            resolvedAt: resolution.resolvedAt ?? null,
+            resolvedAt: resolution.resolvedAt ?? round.resolvedAt,
           },
           { payoutSource: 'polymarket-zero-payout' }
         );
@@ -237,29 +299,11 @@ async function runOnce() {
         continue;
       }
 
-      const payouts = [];
-      for (const member of members) {
-        const redemption = await PolymarketController.redeemWinningPosition({
-          round,
-          member,
-          resolution,
-        });
-
-        if (!redemption) {
-          throw new Error(
-            `Winning round ${round.id} has no redeemable position balance for member ${member.userId}`
-          );
-        }
-
-        payouts.push({
-          userId: member.userId,
-          payoutAmount: redemption.payoutAmount,
-          redeemedAmount: redemption.payoutAmount,
-          pnlAmount: (BigInt(redemption.payoutAmount) - BigInt(member.commitAmount)).toString(),
-          redemptionTxHash: redemption.redemptionTxHash,
-          redeemedAt: redemption.redeemedAt,
-        });
-      }
+      const payouts = await redeemMembers(
+        members,
+        (member) => PolymarketController.redeemWinningPosition({ round, member, resolution }),
+        ChainWorkerDBController.saveRedemption
+      );
 
       await ChainWorkerDBController.settleRound(
         round,
@@ -267,18 +311,20 @@ async function runOnce() {
         payouts,
         {
           outcome: resolvedOutcome,
-          resolvedAt: resolution.resolvedAt ?? null,
+          resolvedAt: resolution.resolvedAt ?? round.resolvedAt,
         },
         { payoutSource: 'polymarket-redemption' }
       );
 
       console.log(`[chainworker] Round ${round.id} settled.`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      failures++;
+      const message = failureSummary(error);
       await ChainWorkerDBController.markRoundRedemptionError(round.id, message);
-      console.error(`[chainworker] Round ${round.id} failed to settle:`, error);
+      console.error(`[chainworker] Round ${round.id} failed to settle:`, message);
     }
   }
+  return failures;
 }
 
 function sleep(ms: number) {
@@ -287,20 +333,21 @@ function sleep(ms: number) {
 
 async function run() {
   await initDeps();
-  console.log('[chainworker] Starting settlement poller.');
+  console.log(`[chainworker] Starting worker in ${mode} mode.`);
   console.log(`[chainworker] Poll interval ${pollIntervalMs}ms, batch size ${batchSize}.`);
 
   while (!shutdownState.requested) {
     const startedAt = Date.now();
     try {
-      await runOnce();
+      const failures = await runOnce();
+      if (!shutdownState.requested) console.log(await recordHeartbeat(failures));
     } catch (error) {
-      console.error('[chainworker] Polling error:', error);
+      console.error('[chainworker] Polling error:', failureSummary(error));
     }
 
     const elapsed = Date.now() - startedAt;
     const delay = Math.max(0, pollIntervalMs - elapsed);
-    if (delay > 0) {
+    if (!shutdownState.requested && delay > 0) {
       await sleep(delay);
     }
   }
@@ -309,4 +356,7 @@ async function run() {
   console.log('[chainworker] Shutdown complete.');
 }
 
-void run();
+void run().catch((error) => {
+  console.error('[chainworker] Startup failure:', failureSummary(error));
+  process.exit(1);
+});

@@ -28,7 +28,7 @@ type FundingResult = {
   clubSlug: string;
   clubId?: string;
   safeAddress?: string;
-  amountFundedUsdc?: string;
+  amountFundedPusd?: string;
   txHash?: string;
   status: 'FUNDED' | 'SKIPPED' | 'FAILED';
   reason?: string;
@@ -170,7 +170,7 @@ async function main() {
   const chainId = Number(process.env.NEXT_PUBLIC_DEFAULT_CHAIN_ID || 137);
   const [{ prisma }, { ClubController, ClubWalletController, LedgerController }, polymarketLib] =
     await Promise.all([import('@prediction-club/db'), import('../../controllers'), import('@/lib/polymarket')]);
-  const { createPolymarketPublicClient, getUsdcTokenAddress } = polymarketLib;
+  const { createPolymarketPublicClient, getPusdTokenAddress } = polymarketLib;
   const agentIdFilter = getOptionalStringArg(args, 'agent');
   const clubSlugFilter = getOptionalStringArg(args, 'club-slug');
 
@@ -202,9 +202,9 @@ async function main() {
   }
   const tapPrivateKey = normalizePrivateKey(tapPrivateKeyRaw);
   const tapAccount = privateKeyToAccount(tapPrivateKey);
-  const usdcAddress = getUsdcTokenAddress(chainId);
-  if (!usdcAddress) {
-    throw new Error('USDC token address is not configured for this chain');
+  const pUsdAddress = getPusdTokenAddress(chainId);
+  if (!pUsdAddress) {
+    throw new Error('pUSD token address is not configured for this chain');
   }
 
   const minUsdc = parseUnits(AGENT_TREASURY_MIN_USDC, 6);
@@ -240,7 +240,7 @@ async function main() {
       const safeAddress = assertReadyWallet(clubWallet);
 
       const balanceBefore = await publicClient.readContract({
-        address: usdcAddress,
+        address: pUsdAddress,
         abi: erc20Abi,
         functionName: 'balanceOf',
         args: [safeAddress],
@@ -253,7 +253,7 @@ async function main() {
           clubId: club.id,
           safeAddress,
           status: 'SKIPPED',
-          reason: `balance_above_min (${formatUnits(balanceBefore, 6)} USDC.e)`,
+          reason: `balance_above_min (${formatUnits(balanceBefore, 6)} pUSD)`,
         });
         continue;
       }
@@ -273,7 +273,7 @@ async function main() {
 
       const txHash = await walletClient.writeContract({
         account: tapAccount,
-        address: usdcAddress,
+        address: pUsdAddress,
         abi: erc20Abi,
         functionName: 'transfer',
         args: [safeAddress, amountToFund],
@@ -298,7 +298,7 @@ async function main() {
       });
 
       const balanceAfter = await publicClient.readContract({
-        address: usdcAddress,
+        address: pUsdAddress,
         abi: erc20Abi,
         functionName: 'balanceOf',
         args: [safeAddress],
@@ -309,7 +309,7 @@ async function main() {
         clubSlug: club.slug,
         clubId: club.id,
         safeAddress,
-        amountFundedUsdc: formatUnits(amountToFund, 6),
+        amountFundedPusd: formatUnits(amountToFund, 6),
         txHash,
         status: 'FUNDED',
         reason: `before=${formatUnits(balanceBefore, 6)} after=${formatUnits(balanceAfter, 6)}`,
@@ -334,7 +334,7 @@ async function main() {
   for (const result of results) {
     if (result.status === 'FUNDED') {
       console.log(
-        `[agent:fund] FUNDED agent=${result.agentId} club=${result.clubSlug} amount=${result.amountFundedUsdc} tx=${result.txHash}`
+        `[agent:fund] FUNDED agent=${result.agentId} club=${result.clubSlug} amount=${result.amountFundedPusd} tx=${result.txHash}`
       );
       continue;
     }
@@ -351,7 +351,7 @@ async function main() {
 
   logJsonSummary('[agent:fund] Summary', {
     chainId,
-    usdcAddress,
+    pUsdAddress,
     filters: {
       agent: agentIdFilter,
       clubSlug: clubSlugFilter,

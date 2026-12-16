@@ -83,7 +83,7 @@ export function ClubMetricsPanel(props: ClubMetricsPanelProps) {
     <section className="mb-8 rounded-2xl border border-[color:var(--club-border-soft)] bg-[#f8fafc] p-4 md:p-5">
       <div className="grid gap-3 md:grid-cols-2">
         <MetricCard
-          label="USDC in active rounds"
+          label="USD in active rounds"
           helper="Committed capital"
           value={<span>{activeVolumeText}</span>}
           icon={<Sigma className="h-4 w-4" />}

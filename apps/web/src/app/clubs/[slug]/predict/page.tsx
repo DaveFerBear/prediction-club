@@ -1,9 +1,19 @@
 'use client';
 
+import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Skeleton } from '@prediction-club/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Skeleton,
+} from '@prediction-club/ui';
 import { Header } from '@/components/header';
 import { ClubPredictionForm } from '@/components/club-prediction-form';
 import { useApi, useClub } from '@/hooks';
@@ -25,6 +35,27 @@ export default function ClubPredictPage({ params }: { params: { slug: string } }
   );
 
   const hasPrefill = Boolean(prefill.marketSlug || prefill.marketId);
+
+  if (!newOrdersEnabled) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Header />
+        <main className="container py-8">
+          <Card>
+            <CardHeader>
+              <CardTitle>Settlement only</CardTitle>
+              <CardDescription>{ordersPausedMessage}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button asChild variant="outline">
+                <Link href={`/clubs/${params.slug}`}>Back to club</Link>
+              </Button>
+            </CardContent>
+          </Card>
+        </main>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -92,7 +123,10 @@ export default function ClubPredictPage({ params }: { params: { slug: string } }
             <div className="mt-4 rounded-md border bg-background/80 px-3 py-2 text-sm">
               <span className="text-muted-foreground">Starting from market:</span>{' '}
               <span className="font-medium">
-                {prefill.title || (prefill.marketSlug ? getMarketTitle({ slug: prefill.marketSlug }) : 'Selected market')}
+                {prefill.title ||
+                  (prefill.marketSlug
+                    ? getMarketTitle({ slug: prefill.marketSlug })
+                    : 'Selected market')}
               </span>
             </div>
           ) : null}
@@ -101,7 +135,9 @@ export default function ClubPredictPage({ params }: { params: { slug: string } }
         <Card className="border-border/70">
           <CardHeader>
             <CardTitle className="text-xl">Prediction builder</CardTitle>
-            <CardDescription>Workflow is shared with the Markets page for consistency.</CardDescription>
+            <CardDescription>
+              Workflow is shared with the Markets page for consistency.
+            </CardDescription>
           </CardHeader>
           <CardContent>
             {club && (

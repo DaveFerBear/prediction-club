@@ -1,21 +1,30 @@
 import { BuilderConfig } from '@polymarket/builder-signing-sdk';
-import { RelayClient, type Transaction as RelayTransaction } from '@polymarket/builder-relayer-client';
-import { ClobClient, OrderType, Side } from '@polymarket/clob-client';
+import { RelayClient } from '@polymarket/builder-relayer-client';
+import {
+  ClobClient,
+  SignatureTypeV2,
+  type ApiKeyCreds,
+  type ClobClientOptions,
+} from '@polymarket/clob-client-v2';
+import { POLYMARKET_CONTRACTS as contracts } from '@prediction-club/shared/polymarket-contracts';
+import { assertCtfCondition, assertCtfOutcome, parseCtfMarket, type CtfMarket } from './ctf-market';
+import { submitCtfBuy } from './ctf-order';
+import { ctfRedemption, redeemedPusd } from './ctf-redemption';
 import { createPrivateKey, createSign } from 'crypto';
 import { utils } from 'ethers';
 import {
   createPublicClient,
   createWalletClient,
-  encodeFunctionData,
+  erc1155Abi,
   erc20Abi,
   hashMessage,
   hashTypedData,
   http,
-  parseAbi,
+  isAddress,
   type Address,
 } from 'viem';
 import { toAccount } from 'viem/accounts';
-import { polygon, polygonAmoy } from 'viem/chains';
+import { polygon } from 'viem/chains';
 import type {
   PendingRound,
   RoundMember,
@@ -34,26 +43,8 @@ const POLY_BUILDER_SECRET = process.env.POLY_BUILDER_SECRET || '';
 const POLY_BUILDER_PASSPHRASE = process.env.POLY_BUILDER_PASSPHRASE || '';
 const DEBUG_TURNKEY = process.env.CHAINWORKER_DEBUG_TURNKEY === 'true';
 const TURNKEY_SIGN_ACTIVITY_TYPE = 'ACTIVITY_TYPE_SIGN_RAW_PAYLOAD_V2';
-const POLYMARKET_SAFE_SIGNATURE_TYPE = 2; // SignatureType.POLY_GNOSIS_SAFE
+const builderCode = process.env.POLYMARKET_BUILDER_CODE?.trim();
 const POLYMARKET_RELAYER_URL = process.env.POLYMARKET_RELAYER_URL?.trim() || '';
-const POLYGON_USDC_E_ADDRESS = '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174';
-const POLYGON_CTF_ADDRESS = '0x4D97DCd97eC945f40cF65F87097ACe5EA0476045';
-const POLYGON_NEG_RISK_ADAPTER_ADDRESS = '0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296';
-const EMPTY_BYTES32 = `0x${'0'.repeat(64)}` as const;
-const erc1155Abi = parseAbi([
-  'function balanceOf(address account, uint256 id) view returns (uint256)',
-  'function redeemPositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] indexSets)',
-]);
-const negRiskAdapterAbi = parseAbi([
-  'function redeemPositions(bytes32 _conditionId, uint256[] _amounts)',
-]);
-
-type UserCreds = {
-  key: string;
-  secret: string;
-  passphrase: string;
-};
-
 type TypedDataDomain = {
   name?: string;
   version?: string;
@@ -66,38 +57,21 @@ const P256_MODULUS = BigInt('0xffffffff00000001000000000000000000000000fffffffff
 const P256_A = P256_MODULUS - 3n;
 const P256_B = BigInt('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b');
 
-function redact(value: string, keep = 4) {
-  if (!value) return '<empty>';
-  if (value.length <= keep * 2) return `${'*'.repeat(value.length)}`;
-  return `${value.slice(0, keep)}...${value.slice(-keep)}`;
-}
-
-function describeCreds(creds: UserCreds) {
-  return {
-    key: redact(creds.key),
-    secret: redact(creds.secret),
-    passphrase: redact(creds.passphrase),
-    keyLength: creds.key.length,
-    secretLength: creds.secret.length,
-    passphraseLength: creds.passphrase.length,
-  };
-}
-
 export type MarketResolution = { isResolved: boolean } & SettledMarketResolution;
 
 type RedemptionResult = {
+  asset: 'pUSD';
   payoutAmount: string;
   redemptionTxHash: string;
   redeemedAt: Date;
 };
 
 type MarketResolutionDetails = MarketResolution & {
-  indexSets: bigint[];
+  tokens: CtfMarket['tokens'];
   winnerTokenId: string | null;
   negRisk: boolean;
 };
 
-const CONDITION_ID_PATTERN = /0x[a-fA-F0-9]{64}/;
 const privateKeyIdByWalletKey = new Map<string, Promise<string>>();
 
 function bufferToBase64Url(buffer: Buffer): string {
@@ -245,14 +219,7 @@ async function turnkeyPost<T>(path: string, body: Record<string, unknown>): Prom
   const json = (await response.json()) as unknown;
   if (!response.ok) {
     const message = getErrorMessage(json);
-    const details = (() => {
-      try {
-        return JSON.stringify(json);
-      } catch {
-        return '[unserializable-response]';
-      }
-    })();
-    throw new Error(`Turnkey request failed: ${message} :: ${details}`);
+    throw new Error(`Turnkey request failed (${response.status}): ${message}`);
   }
   return json as T;
 }
@@ -469,8 +436,6 @@ async function resolvePrivateKeyId(input: {
         walletAccountId: input.walletAccountId,
         walletAccountsTopLevelKeys: Object.keys(walletAccountsResponse),
         privateKeysTopLevelKeys: Object.keys(privateKeysResponse),
-        walletAccountsSample: JSON.stringify(walletAccountsResponse).slice(0, 1200),
-        privateKeysSample: JSON.stringify(privateKeysResponse).slice(0, 1200),
       });
     }
 
@@ -620,56 +585,21 @@ class TurnkeySigner {
 }
 
 function normalizeAddressValue(address: string): Address {
-  return normalizeAddress(address) as Address;
-}
-
-function getUsdcTokenAddress(): Address {
-  const configured = process.env.NEXT_PUBLIC_USDC_TOKEN_ADDRESS?.trim();
-  if (configured) {
-    return normalizeAddressValue(configured);
-  }
-  if (POLYMARKET_CHAIN_ID === polygon.id) {
-    return normalizeAddressValue(POLYGON_USDC_E_ADDRESS);
-  }
-  throw new Error(`Unsupported chain id ${POLYMARKET_CHAIN_ID} for USDC token`);
-}
-
-function getCtfTokenAddress(): Address {
-  const configured = process.env.NEXT_PUBLIC_CTF_TOKEN_ADDRESS?.trim();
-  if (configured) {
-    return normalizeAddressValue(configured);
-  }
-  if (POLYMARKET_CHAIN_ID === polygon.id) {
-    return normalizeAddressValue(POLYGON_CTF_ADDRESS);
-  }
-  throw new Error(`Unsupported chain id ${POLYMARKET_CHAIN_ID} for CTF token`);
-}
-
-function getNegRiskAdapterAddress(): Address {
-  if (POLYMARKET_CHAIN_ID === polygon.id) {
-    return normalizeAddressValue(POLYGON_NEG_RISK_ADAPTER_ADDRESS);
-  }
-  throw new Error(`Unsupported chain id ${POLYMARKET_CHAIN_ID} for neg risk adapter`);
+  const normalized = normalizeAddress(address);
+  if (!isAddress(normalized)) throw new Error('Invalid wallet address');
+  return normalized;
 }
 
 function getChain() {
-  if (POLYMARKET_CHAIN_ID === polygon.id) return polygon;
-  if (POLYMARKET_CHAIN_ID === polygonAmoy.id) return polygonAmoy;
-  throw new Error(`Unsupported chain id ${POLYMARKET_CHAIN_ID}`);
+  if (POLYMARKET_CHAIN_ID !== polygon.id) {
+    throw new Error('CLOB V2 pUSD integration requires Polygon mainnet');
+  }
+  return polygon;
 }
 
 function getTransport() {
-  if (POLYMARKET_CHAIN_ID === polygon.id) {
-    const rpcUrl = process.env.POLYGON_RPC_URL || process.env.NEXT_PUBLIC_POLYGON_RPC_URL;
-    return rpcUrl ? http(rpcUrl) : http();
-  }
-
-  if (POLYMARKET_CHAIN_ID === polygonAmoy.id) {
-    const rpcUrl = process.env.AMOY_RPC_URL || process.env.NEXT_PUBLIC_AMOY_RPC_URL;
-    return rpcUrl ? http(rpcUrl) : http();
-  }
-
-  throw new Error(`Unsupported chain id ${POLYMARKET_CHAIN_ID}`);
+  const rpcUrl = process.env.POLYGON_RPC_URL || process.env.NEXT_PUBLIC_POLYGON_RPC_URL;
+  return rpcUrl ? http(rpcUrl) : http();
 }
 
 function createPolymarketPublicClient() {
@@ -748,13 +678,57 @@ function createRelayClient(input: {
   );
 }
 
-async function readUsdcBalance(walletAddress: Address): Promise<bigint> {
-  return createPolymarketPublicClient().readContract({
-    address: getUsdcTokenAddress(),
-    abi: erc20Abi,
-    functionName: 'balanceOf',
-    args: [walletAddress],
+async function fetchCtfMarket(
+  conditionId: string,
+  operation: 'buy' | 'settle'
+): Promise<CtfMarket> {
+  assertCtfCondition(conditionId);
+  // Bound resolution polling independently of the authenticated order client.
+  const response = await fetch(`${POLYMARKET_CLOB_URL.replace(/\/$/, '')}/markets/${conditionId}`, {
+    signal: AbortSignal.timeout(10_000),
   });
+  if (!response.ok) throw new Error(`CLOB market lookup failed (HTTP ${response.status})`);
+  return parseCtfMarket(conditionId, await response.json(), operation);
+}
+
+async function checkTradeFunding(safe: Address, amount: bigint, negRisk: boolean) {
+  const spenders = negRisk
+    ? [contracts.negRiskExchange, contracts.negRiskAdapter]
+    : [contracts.exchange];
+  const operators = [
+    ...spenders,
+    negRisk ? contracts.negRiskCollateralAdapter : contracts.collateralAdapter,
+  ];
+  const reads = [
+    { address: contracts.pUsd, abi: erc20Abi, functionName: 'balanceOf', args: [safe] } as const,
+    ...spenders.map(
+      (spender) =>
+        ({
+          address: contracts.pUsd,
+          abi: erc20Abi,
+          functionName: 'allowance',
+          args: [safe, spender],
+        }) as const
+    ),
+    ...operators.map(
+      (operator) =>
+        ({
+          address: contracts.ctf,
+          abi: erc1155Abi,
+          functionName: 'isApprovedForAll',
+          args: [safe, operator],
+        }) as const
+    ),
+  ];
+  const [balance, ...approvals] = await createPolymarketPublicClient().multicall({
+    allowFailure: false,
+    contracts: reads,
+  });
+  if (typeof balance !== 'bigint' || balance < amount)
+    throw new Error('Safe has insufficient pUSD for the requested order');
+  if (approvals.some((value) => (typeof value === 'bigint' ? value < amount : !value))) {
+    throw new Error('Safe requires CLOB V2 approvals before trading');
+  }
 }
 
 async function readPositionBalance(input: {
@@ -762,44 +736,11 @@ async function readPositionBalance(input: {
   tokenId: string;
 }): Promise<bigint> {
   return createPolymarketPublicClient().readContract({
-    address: getCtfTokenAddress(),
+    address: contracts.ctf,
     abi: erc1155Abi,
     functionName: 'balanceOf',
     args: [input.walletAddress, BigInt(input.tokenId)],
   });
-}
-
-function parseResolvedAt(value: unknown): Date | null {
-  if (value instanceof Date) return value;
-  if (typeof value === 'string') {
-    const parsed = new Date(value);
-    if (!Number.isNaN(parsed.getTime())) return parsed;
-  }
-  if (typeof value === 'number') {
-    const parsed = new Date(value);
-    if (!Number.isNaN(parsed.getTime())) return parsed;
-  }
-  return null;
-}
-
-function parseBoolean(value: unknown): boolean | null {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'number') return value !== 0;
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === 'true' || normalized === 'yes' || normalized === '1') return true;
-    if (normalized === 'false' || normalized === 'no' || normalized === '0') return false;
-  }
-  return null;
-}
-
-function parseNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
 }
 
 function normalizeLabel(value: unknown): string | null {
@@ -831,68 +772,6 @@ function decimalToBaseUnits(value: string, decimals = 6): string | null {
   }
 }
 
-function getMarketTokens(market: Record<string, unknown>): Record<string, unknown>[] {
-  const tokens = market.tokens;
-  if (!Array.isArray(tokens)) return [];
-  return tokens.filter(
-    (token): token is Record<string, unknown> =>
-      token !== null && typeof token === 'object' && !Array.isArray(token)
-  );
-}
-
-function buildSingletonIndexSets(tokenCount: number): bigint[] {
-  const normalizedCount = Math.max(0, Math.floor(tokenCount));
-  if (normalizedCount === 0) {
-    return [1n, 2n];
-  }
-  return Array.from({ length: normalizedCount }, (_, index) => 1n << BigInt(index));
-}
-
-function getWinnerToken(market: Record<string, unknown>): Record<string, unknown> | null {
-  const tokens = getMarketTokens(market);
-  for (const token of tokens) {
-    if (parseBoolean(token.winner) === true) return token;
-  }
-  return null;
-}
-
-function getResolvedOutcome(market: Record<string, unknown>): string | null {
-  const winnerToken = getWinnerToken(market);
-  const winnerOutcome = winnerToken?.outcome;
-  if (typeof winnerOutcome === 'string' && winnerOutcome.trim().length > 0) {
-    return winnerOutcome.trim();
-  }
-
-  const fallback =
-    (market.outcome as string | undefined) ??
-    (market.result as string | undefined) ??
-    (market.winningOutcome as string | undefined) ??
-    null;
-
-  return typeof fallback === 'string' && fallback.trim().length > 0 ? fallback.trim() : null;
-}
-
-function getWinnerTokenId(market: Record<string, unknown>): string | null {
-  const winnerToken = getWinnerToken(market);
-  const tokenId = winnerToken?.token_id ?? winnerToken?.tokenId;
-  return typeof tokenId === 'string' && tokenId.trim().length > 0 ? tokenId.trim() : null;
-}
-
-function buildNegRiskRedeemAmounts(winnerOutcome: string | null, positionBalance: bigint): [bigint, bigint] {
-  const normalizedOutcome = normalizeLabel(winnerOutcome);
-  if (normalizedOutcome === 'yes') {
-    return [positionBalance, 0n];
-  }
-  if (normalizedOutcome === 'no') {
-    return [0n, positionBalance];
-  }
-  throw new Error(`Unsupported negRisk winner outcome: ${winnerOutcome ?? 'unknown'}`);
-}
-
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function resolveMemberPayoutFromOrder(member: RoundMember): string {
   const candidates = [member.orderSizeMatched, member.orderTakingAmount, member.orderSize];
   for (const candidate of candidates) {
@@ -905,44 +784,7 @@ function resolveMemberPayoutFromOrder(member: RoundMember): string {
   return '0';
 }
 
-function isMarketResolved(market: Record<string, unknown>) {
-  const status = typeof market.status === 'string' ? market.status.toLowerCase() : '';
-  const resolvedFlag = Boolean(
-    market.resolved ?? market.isResolved ?? market.settled ?? market.finalized
-  );
-  if (
-    resolvedFlag ||
-    status === 'resolved' ||
-    status === 'settled' ||
-    status === 'final' ||
-    status === 'closed'
-  ) {
-    return true;
-  }
-
-  if (getWinnerToken(market)) return true;
-
-  const closed = parseBoolean(market.closed);
-  const acceptingOrders = parseBoolean(market.accepting_orders ?? market.acceptingOrders);
-  if (closed === true && acceptingOrders === false) return true;
-
-  if (closed === true) {
-    const hasPriceOneToken = getMarketTokens(market).some((token) => {
-      const price = parseNumber(token.price);
-      return price !== null && price >= 0.999;
-    });
-    if (hasPriceOneToken) return true;
-  }
-
-  return false;
-}
-
 export class PolymarketController {
-  static isNoMatchOrderError(error: unknown): boolean {
-    if (!(error instanceof Error)) return false;
-    return /no match/i.test(error.message);
-  }
-
   static missingMemberFields(member: RoundMember): string[] {
     const missing: string[] = [];
     if (!member.clubWallet) {
@@ -966,31 +808,25 @@ export class PolymarketController {
     return missing;
   }
 
-  static buildClient(params: { signer: TurnkeySigner; creds?: UserCreds; funderAddress: string }) {
-    if (!POLY_BUILDER_API_KEY) throw new Error('POLY_BUILDER_API_KEY is not set.');
-    if (!POLY_BUILDER_SECRET) throw new Error('POLY_BUILDER_SECRET is not set.');
-    if (!POLY_BUILDER_PASSPHRASE) throw new Error('POLY_BUILDER_PASSPHRASE is not set.');
-
-    const builderConfig = new BuilderConfig({
-      localBuilderCreds: {
-        key: POLY_BUILDER_API_KEY,
-        secret: POLY_BUILDER_SECRET,
-        passphrase: POLY_BUILDER_PASSPHRASE,
-      },
+  static buildClient(params: {
+    signer: NonNullable<ClobClientOptions['signer']>;
+    creds: ApiKeyCreds;
+    funderAddress: string;
+  }) {
+    if (builderCode && !/^0x[0-9a-fA-F]{64}$/.test(builderCode)) {
+      throw new Error('POLYMARKET_BUILDER_CODE must be a bytes32 hex string');
+    }
+    return new ClobClient({
+      host: POLYMARKET_CLOB_URL,
+      chain: getChain().id,
+      signer: params.signer,
+      creds: params.creds,
+      signatureType: SignatureTypeV2.POLY_GNOSIS_SAFE,
+      funderAddress: normalizeAddressValue(params.funderAddress),
+      builderConfig: builderCode ? { builderCode } : undefined,
+      throwOnError: true,
+      retryOnError: false,
     });
-
-    return new ClobClient(
-      POLYMARKET_CLOB_URL,
-      POLYMARKET_CHAIN_ID,
-      params.signer as never,
-      params.creds,
-      POLYMARKET_SAFE_SIGNATURE_TYPE,
-      params.funderAddress,
-      undefined,
-      undefined,
-      builderConfig,
-      () => params.signer as never
-    );
   }
 
   static buildTurnkeySigner(member: RoundMember): TurnkeySigner {
@@ -1009,7 +845,7 @@ export class PolymarketController {
     );
   }
 
-  static getStoredPolymarketCreds(member: RoundMember): UserCreds {
+  static getStoredPolymarketCreds(member: RoundMember): ApiKeyCreds {
     const clubWallet = member.clubWallet;
     if (
       !clubWallet?.polymarketApiKeyId ||
@@ -1035,62 +871,14 @@ export class PolymarketController {
   }
 
   static async fetchMarketResolutionDetails(conditionId: string): Promise<MarketResolutionDetails> {
-    if (!CONDITION_ID_PATTERN.test(conditionId)) {
-      return {
-        isResolved: false,
-        outcome: null,
-        resolvedAt: null,
-        indexSets: [1n, 2n],
-        winnerTokenId: null,
-        negRisk: false,
-      };
-    }
-
-    const clobClient = new ClobClient(POLYMARKET_CLOB_URL, POLYMARKET_CHAIN_ID);
-    const market = (await clobClient.getMarket(conditionId)) as Record<string, unknown>;
-    const resolved = isMarketResolved(market);
-    const tokens = getMarketTokens(market);
-    const indexSets = buildSingletonIndexSets(tokens.length);
-
-    if (!resolved) {
-      const winnerTokenCount = tokens.filter((token) => parseBoolean(token.winner) === true).length;
-      console.log('[chainworker] Market unresolved snapshot', {
-        conditionId,
-        status: typeof market.status === 'string' ? market.status : null,
-        closed: parseBoolean(market.closed),
-        acceptingOrders: parseBoolean(market.accepting_orders ?? market.acceptingOrders),
-        winnerTokenCount,
-        tokenCount: tokens.length,
-      });
-      return {
-        isResolved: false,
-        outcome: null,
-        resolvedAt: null,
-        indexSets,
-        winnerTokenId: null,
-        negRisk: parseBoolean(market.negRisk ?? market.neg_risk) === true,
-      };
-    }
-
-    const outcome = getResolvedOutcome(market);
-    const winnerTokenId = getWinnerTokenId(market);
-    const negRisk = parseBoolean(market.negRisk ?? market.neg_risk) === true;
-    const resolvedAt =
-      parseResolvedAt(market.resolvedAt) ??
-      parseResolvedAt(market.resolved_at) ??
-      parseResolvedAt(market.resolutionDate) ??
-      parseResolvedAt(market.end_date_iso) ??
-      parseResolvedAt(market.endDateIso) ??
-      parseResolvedAt(market.endDate) ??
-      null;
-
+    const market = await fetchCtfMarket(conditionId, 'settle');
     return {
-      isResolved: true,
-      outcome,
-      resolvedAt,
-      indexSets,
-      winnerTokenId,
-      negRisk,
+      isResolved: market.winner !== null,
+      outcome: market.winner?.outcome ?? null,
+      resolvedAt: market.resolvedAt,
+      winnerTokenId: market.winner?.tokenId ?? null,
+      tokens: market.tokens,
+      negRisk: market.negRisk,
     };
   }
 
@@ -1114,13 +902,16 @@ export class PolymarketController {
 
   static isWinningResolution(
     round: Pick<PendingRound, 'targetOutcome' | 'targetTokenId' | 'outcome'>,
-    resolution: Pick<MarketResolutionDetails, 'winnerTokenId' | 'outcome'>
+    resolution: MarketResolutionDetails
   ): boolean {
-    if (resolution.winnerTokenId && resolution.winnerTokenId === round.targetTokenId) {
-      return true;
+    if (!resolution.isResolved || !resolution.winnerTokenId || !resolution.outcome) {
+      throw new Error('Cannot settle without a confirmed CLOB winner');
     }
-
-    return this.isWinningRound(round, resolution.outcome ?? null);
+    assertCtfOutcome(resolution.tokens, round.targetTokenId, round.targetOutcome);
+    if (round.outcome && normalizeLabel(round.outcome) !== normalizeLabel(resolution.outcome)) {
+      throw new Error('Stored resolution differs from the latest CLOB winner');
+    }
+    return resolution.winnerTokenId === round.targetTokenId;
   }
 
   static async getWinningPositionBalance(params: {
@@ -1135,11 +926,14 @@ export class PolymarketController {
   }
 
   static async redeemWinningPosition(params: {
-    round: Pick<PendingRound, 'conditionId' | 'targetTokenId'>;
+    round: PendingRound;
     member: RoundMember;
-    resolution: Pick<MarketResolutionDetails, 'indexSets' | 'negRisk' | 'outcome'>;
+    resolution: MarketResolutionDetails;
   }): Promise<RedemptionResult | null> {
     const { round, member, resolution } = params;
+    if (!this.isWinningResolution(round, resolution)) {
+      throw new Error('Cannot redeem a losing position');
+    }
     const clubWallet = member.clubWallet;
     if (!clubWallet || clubWallet.isDisabled) {
       throw new Error(`Missing active club wallet for user ${member.userId}`);
@@ -1159,71 +953,50 @@ export class PolymarketController {
     }
 
     const publicClient = createPolymarketPublicClient();
-    const usdcBefore = await readUsdcBalance(safeAddress);
+    const call = ctfRedemption(round.conditionId, resolution.negRisk);
+    const approved = await publicClient.readContract({
+      address: contracts.ctf,
+      abi: erc1155Abi,
+      functionName: 'isApprovedForAll',
+      args: [safeAddress, call.to],
+    });
+    if (!approved) throw new Error('Approve the pUSD redemption adapter in the club wallet');
+
+    // Both CTF adapters sweep the Safe's entire balance for this condition.
+    // Never assign a combined payout to just one of several open rounds.
+    const { prisma } = await import('@prediction-club/db');
+    const otherPosition = await prisma.predictionRoundMember.findFirst({
+      where: {
+        userId: member.userId,
+        predictionRoundId: { not: round.id },
+        predictionRound: {
+          clubId: round.clubId,
+          conditionId: { equals: round.conditionId, mode: 'insensitive' },
+          status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
+        },
+      },
+      select: { id: true },
+    });
+    if (otherPosition)
+      throw new Error('Multiple open rounds share a Safe and condition, review required');
+
     const relayClient = createRelayClient({
       organizationId: member.user.turnkeySubOrgId,
       walletAccountId: clubWallet.turnkeyWalletAccountId,
       walletAddress,
     });
-    const txs: RelayTransaction[] = [
-      resolution.negRisk
-        ? {
-            to: getNegRiskAdapterAddress(),
-            value: '0',
-            data: encodeFunctionData({
-              abi: negRiskAdapterAbi,
-              functionName: 'redeemPositions',
-              args: [
-                round.conditionId as `0x${string}`,
-                buildNegRiskRedeemAmounts(resolution.outcome ?? null, positionBalance),
-              ],
-            }),
-          }
-        : {
-            to: getCtfTokenAddress(),
-            value: '0',
-            data: encodeFunctionData({
-              abi: erc1155Abi,
-              functionName: 'redeemPositions',
-              args: [
-                getUsdcTokenAddress(),
-                EMPTY_BYTES32,
-                round.conditionId as `0x${string}`,
-                resolution.indexSets,
-              ],
-            }),
-          },
-    ];
-
-    const response = await relayClient.execute(txs, 'chainworker-redeem-positions');
+    const response = await relayClient.execute([call], 'chainworker-redeem-positions');
     const result = await response.wait();
-    const redemptionTxHash = result?.transactionHash ?? response.transactionHash ?? null;
+    const redemptionTxHash = result?.transactionHash ?? response.transactionHash;
     if (!redemptionTxHash) {
       throw new Error(`Redemption relay transaction failed for user ${member.userId}`);
     }
-
     const receipt = await publicClient.waitForTransactionReceipt({
       hash: redemptionTxHash as `0x${string}`,
     });
-    if (receipt.status !== 'success') {
-      throw new Error(`Redemption transaction reverted for user ${member.userId}`);
-    }
-
-    let usdcAfter = usdcBefore;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      usdcAfter = await readUsdcBalance(safeAddress);
-      if (usdcAfter > usdcBefore) break;
-      if (attempt < 4) {
-        await sleep(1_000);
-      }
-    }
-
-    if (usdcAfter <= usdcBefore) {
-      throw new Error(`Redemption completed without USDC payout for user ${member.userId}`);
-    }
-
     return {
-      payoutAmount: (usdcAfter - usdcBefore).toString(),
+      asset: 'pUSD',
+      payoutAmount: redeemedPusd(receipt, safeAddress, positionBalance).toString(),
       redemptionTxHash,
       redeemedAt: new Date(),
     };
@@ -1249,9 +1022,12 @@ export class PolymarketController {
   }
 
   static async placeMarketOrder(params: {
+    conditionId: string;
+    targetOutcome: string;
     tokenId: string;
     commitAmount: string;
     member: RoundMember;
+    beforeSubmit: () => Promise<void>;
   }): Promise<MemberOrder> {
     const { tokenId, commitAmount, member } = params;
     const clubWallet = member.clubWallet;
@@ -1265,83 +1041,31 @@ export class PolymarketController {
       );
     }
 
-    const amount = Number(commitAmount) / 1_000_000;
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error(`Invalid commit amount for user ${member.userId}`);
+    if (
+      !/^\d+$/.test(commitAmount) ||
+      !Number.isSafeInteger(Number(commitAmount)) ||
+      BigInt(commitAmount) < 1_000_000n
+    ) {
+      throw new Error('Order amount must be at least 1 pUSD in integer base units');
     }
-
-    const signer = this.buildTurnkeySigner(member);
-    const creds = this.getStoredPolymarketCreds(member);
-    const funderAddress = this.getFunderAddress(member);
-    console.log('[chainworker] Polymarket creds snapshot', {
-      userId: member.userId,
-      turnkeySubOrgId: member.user.turnkeySubOrgId,
-      walletAddress: clubWallet.turnkeyWalletAddress,
-      safeAddress: funderAddress,
-      ...describeCreds(creds),
-    });
+    const market = await fetchCtfMarket(params.conditionId, 'buy');
+    assertCtfOutcome(market.tokens, tokenId, params.targetOutcome);
+    if (market.closed || !market.acceptingOrders || market.tokens.some((token) => token.winner)) {
+      throw new Error('CLOB market is not accepting orders');
+    }
+    const funderAddress = normalizeAddressValue(this.getFunderAddress(member));
+    await checkTradeFunding(funderAddress, BigInt(commitAmount), market.negRisk);
     const clobClient = this.buildClient({
-      signer,
-      creds,
+      signer: this.buildTurnkeySigner(member),
+      creds: this.getStoredPolymarketCreds(member),
       funderAddress,
     });
-    const response = await clobClient.createAndPostMarketOrder(
-      {
-        tokenID: tokenId,
-        side: Side.BUY,
-        amount,
-      },
-      undefined,
-      OrderType.FOK
-    );
-
-    const responseError =
-      (typeof response?.error === 'string' ? response.error : null) ??
-      (typeof response?.data?.error === 'string' ? response.data.error : null) ??
-      null;
-
-    const orderId = response?.orderID;
-    if (!orderId) {
-      if (responseError) {
-        throw new Error(`Order placement rejected for user ${member.userId}: ${responseError}`);
-      }
-      throw new Error(
-        `Missing order ID for user ${member.userId}. Response: ${JSON.stringify(response).slice(0, 500)}`
-      );
-    }
-
-    let orderDetails:
-      | {
-          status?: string;
-          side?: string;
-          price?: string;
-          original_size?: string;
-          size_matched?: string;
-          order_type?: string;
-          outcome?: string;
-          created_at?: number;
-        }
-      | undefined;
-
-    try {
-      orderDetails = await clobClient.getOrder(orderId);
-    } catch (error) {
-      console.warn(`[chainworker] Failed to fetch order details for ${orderId}:`, error);
-    }
-
-    return {
-      orderId,
-      orderStatus: orderDetails?.status ?? response?.status ?? null,
-      orderSide: orderDetails?.side ?? null,
-      orderPrice: orderDetails?.price ?? null,
-      orderSize: orderDetails?.original_size ?? null,
-      orderSizeMatched: orderDetails?.size_matched ?? null,
-      orderType: orderDetails?.order_type ?? null,
-      orderOutcome: orderDetails?.outcome ?? null,
-      orderCreatedAt: orderDetails?.created_at ? new Date(orderDetails.created_at * 1000) : null,
-      orderTxHashes: response?.transactionsHashes ?? null,
-      orderMakingAmount: response?.makingAmount ?? null,
-      orderTakingAmount: response?.takingAmount ?? null,
-    };
+    return submitCtfBuy(clobClient, {
+      tokenId,
+      targetOutcome: params.targetOutcome,
+      amount: Number(commitAmount) / 1_000_000,
+      negRisk: market.negRisk,
+      beforeSubmit: params.beforeSubmit,
+    });
   }
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCtfMarket } from '../../controllers/GammaController';
 import {
   AGENT_OWNER_EMAIL,
   daysAgo,
@@ -593,7 +594,7 @@ function extractMarketCandidatesFromMarketsResponse(input: {
 
   for (const marketValue of input.response) {
     const market = asObject(marketValue);
-    if (!market) continue;
+    if (!isCtfMarket(market)) continue;
     if (!marketMatchesQuery(market, input.query)) continue;
 
     const conditionId =
@@ -798,6 +799,10 @@ async function main() {
   const args = parseCliArgs();
   const agentId = getRequiredStringArg(args, 'agent');
   const mode = parseMode(getRequiredStringArg(args, 'mode'));
+  if (mode === 'commit') {
+    const { newOrdersEnabled, ordersPausedMessage } = await import('../../lib/order-availability');
+    if (!newOrdersEnabled) throw new Error(ordersPausedMessage);
+  }
 
   if (args.club !== undefined) {
     throw new Error('Legacy flag --club is no longer supported. Use --agent=<id>.');
@@ -838,11 +843,9 @@ async function main() {
   };
 
   const owner = await resolveOwnerUser(prisma, AGENT_OWNER_EMAIL);
-  const club = await getOrCreateClubBySlug({
-    ClubController,
-    agent,
-    ownerUserId: owner.id,
-  });
+  const club = mode === 'preview'
+    ? await ClubController.getBySlug(agent.clubSlug)
+    : await getOrCreateClubBySlug({ ClubController, agent, ownerUserId: owner.id });
   const isAdmin = club.members.some(
     (member: { userId: string; role: string; status: string }) =>
       member.userId === owner.id && member.role === 'ADMIN' && member.status === 'ACTIVE'
@@ -851,18 +854,20 @@ async function main() {
     throw new Error(`Owner ${AGENT_OWNER_EMAIL} is not an active admin for club ${agent.clubSlug}`);
   }
 
-  const wallet = await ClubWalletController.ensureClubWallet({
-    userId: owner.id,
-    clubId: club.id,
-  });
-  if (
-    wallet.provisioningStatus !== 'READY' ||
-    !wallet.polymarketSafeAddress ||
-    !isWalletAddress(wallet.polymarketSafeAddress)
-  ) {
-    throw new Error(
-      `Club wallet is not ready. status=${wallet.provisioningStatus} error=${wallet.provisioningError ?? 'none'}`
-    );
+  if (mode === 'commit') {
+    const wallet = await ClubWalletController.ensureClubWallet({
+      userId: owner.id,
+      clubId: club.id,
+    });
+    if (
+      wallet.provisioningStatus !== 'READY' ||
+      !wallet.polymarketSafeAddress ||
+      !isWalletAddress(wallet.polymarketSafeAddress)
+    ) {
+      throw new Error(
+        `Club wallet is not ready. status=${wallet.provisioningStatus} error=${wallet.provisioningError ?? 'none'}`
+      );
+    }
   }
 
   assertProviderEnv(config.provider);

@@ -271,8 +271,8 @@ export default function ProfilePage() {
                           ) : null}
                         </div>
                         <div>
-                          <div className="text-muted-foreground">Balance</div>
-                          <div>${formatUsdAmount(wallet.balance)} USDC</div>
+                          <div className="text-muted-foreground">Ledger balance (USD)</div>
+                          <div>${formatUsdAmount(wallet.balance)}</div>
                         </div>
                       </div>
                     </div>

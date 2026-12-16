@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { config as loadDotEnv } from 'dotenv';
+import { failureSummary } from '../worker-state';
 
 type CliArgs = Record<string, string | boolean>;
 
@@ -72,7 +73,16 @@ async function main() {
   const clubSlug = getOptionalStringArg(args, 'club-slug');
   const roundId = getOptionalStringArg(args, 'round-id');
   const limit = getOptionalNumberArg(args, 'limit');
-  const dryRun = args['dry-run'] === true;
+  // Only a bare --execute permits writes. A dry-run flag always takes precedence.
+  const dryRun = args.execute !== true || 'dry-run' in args;
+  if (!dryRun) {
+    // Reject malformed filters instead of accidentally repairing every round.
+    for (const arg of process.argv.slice(2)) {
+      if (arg === '--execute' || /^--(?:club-slug|round-id)=\S+$/.test(arg)) continue;
+      if (/^--limit=\d+$/.test(arg) && limit && Number.isSafeInteger(limit)) continue;
+      throw new Error('Use --execute with optional --club-slug=…, --round-id=…, or --limit=N');
+    }
+  }
 
   const rounds = await prisma.predictionRound.findMany({
     where: {
@@ -159,6 +169,7 @@ async function main() {
 
         payouts.push({
           userId: member.userId,
+          asset: redemption.asset,
           payoutAmount: redemption.payoutAmount,
           redeemedAmount: redemption.payoutAmount,
           pnlAmount: (BigInt(redemption.payoutAmount) - BigInt(member.commitAmount)).toString(),
@@ -193,8 +204,10 @@ async function main() {
       });
     } catch (error) {
       failedRounds += 1;
-      const message = error instanceof Error ? error.message : String(error);
-      await ChainWorkerDBController.markRoundRedemptionError(round.id, message);
+      const message = failureSummary(error);
+      if (!dryRun && round.status === 'RESOLVED') {
+        await ChainWorkerDBController.markRoundRedemptionError(round.id, message);
+      }
       console.error('[chainworker] Historical redemption round failed', {
         roundId: round.id,
         marketSlug: round.marketSlug,
@@ -213,11 +226,11 @@ async function main() {
 }
 
 main()
-  .catch((error) => {
-    console.error('[chainworker] Historical redemption failed:', error);
-    process.exitCode = 1;
-  })
   .finally(async () => {
     const { prisma } = await import('@prediction-club/db');
     await prisma.$disconnect();
+  })
+  .catch((error) => {
+    console.error('[chainworker] Historical redemption failed:', failureSummary(error));
+    process.exitCode = 1;
   });

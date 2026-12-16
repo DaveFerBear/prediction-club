@@ -1,5 +1,6 @@
 'use client';
 
+import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -66,9 +67,12 @@ export default function MarketsPage() {
               <Badge variant="outline" className="text-xs font-medium">
                 Market Discovery
               </Badge>
-              <h1 className="text-4xl font-semibold tracking-tight md:text-5xl">Find the right market</h1>
+              <h1 className="text-4xl font-semibold tracking-tight md:text-5xl">
+                Find the right market
+              </h1>
               <p className="max-w-2xl text-base text-muted-foreground md:text-lg">
-                Explore live Polymarket markets, inspect outcomes, and route directly into a club prediction flow.
+                Explore live Polymarket markets, inspect outcomes, and route directly into a club
+                prediction flow.
               </p>
             </div>
             <Card className="w-full border-border/70 lg:max-w-md">
@@ -118,7 +122,9 @@ export default function MarketsPage() {
               </div>
             ) : error ? (
               <Card>
-                <CardContent className="py-8 text-center text-muted-foreground">{error}</CardContent>
+                <CardContent className="py-8 text-center text-muted-foreground">
+                  {error}
+                </CardContent>
               </Card>
             ) : markets.length === 0 ? (
               <Card>
@@ -153,50 +159,58 @@ export default function MarketsPage() {
               />
             )}
 
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-lg">Use in club</CardTitle>
-                <CardDescription>
-                  Launch the prediction flow with this market pre-selected.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {!selectedMarket ? (
-                  <p className="text-sm text-muted-foreground">Choose a market first.</p>
-                ) : isClubsLoading ? (
-                  <div className="space-y-2">
-                    <Skeleton className="h-14 w-full" />
-                    <Skeleton className="h-14 w-full" />
-                  </div>
-                ) : clubs.length === 0 ? (
-                  <div className="space-y-3 rounded-md border border-dashed p-4">
-                    <p className="text-sm text-muted-foreground">
-                      You need a club before you can create a prediction.
-                    </p>
-                    <Button asChild>
-                      <Link href="/clubs">Create or join a club</Link>
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {clubs.slice(0, 6).map((club) => (
-                      <div
-                        key={club.id}
-                        className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">{club.name}</p>
-                          <p className="truncate text-xs text-muted-foreground">{club.slug}</p>
+            {!newOrdersEnabled ? (
+              <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
+                {ordersPausedMessage}
+              </p>
+            ) : (
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-lg">Use in club</CardTitle>
+                  <CardDescription>
+                    Launch the prediction flow with this market pre-selected.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {!selectedMarket ? (
+                    <p className="text-sm text-muted-foreground">Choose a market first.</p>
+                  ) : isClubsLoading ? (
+                    <div className="space-y-2">
+                      <Skeleton className="h-14 w-full" />
+                      <Skeleton className="h-14 w-full" />
+                    </div>
+                  ) : clubs.length === 0 ? (
+                    <div className="space-y-3 rounded-md border border-dashed p-4">
+                      <p className="text-sm text-muted-foreground">
+                        You need a club before you can create a prediction.
+                      </p>
+                      <Button asChild>
+                        <Link href="/clubs">Create or join a club</Link>
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {clubs.slice(0, 6).map((club) => (
+                        <div
+                          key={club.id}
+                          className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium">{club.name}</p>
+                            <p className="truncate text-xs text-muted-foreground">{club.slug}</p>
+                          </div>
+                          <Button asChild size="sm">
+                            <Link href={buildPredictHref(club.slug, selectedMarket)}>
+                              Use in {club.name}
+                            </Link>
+                          </Button>
                         </div>
-                        <Button asChild size="sm">
-                          <Link href={buildPredictHref(club.slug, selectedMarket)}>Use in {club.name}</Link>
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
           </div>
         </section>
       </main>

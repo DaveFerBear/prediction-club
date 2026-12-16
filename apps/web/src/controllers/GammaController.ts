@@ -52,7 +52,50 @@ async function fetchGamma<T>(path: string, params?: Record<string, GammaParamVal
   return (await response.json()) as T;
 }
 
+// CLOB V2 supports legacy CTF markets. Protocol V2 markets use a different
+// exchange, position ledger and redeemer, even when clobTokenIds are present.
+export function isCtfMarket(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && 'version' in value && value.version === 'v1';
+}
+
+function stringList(raw: unknown): string[] {
+  try {
+    const values = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(values) && values.every((v) => typeof v === 'string') ? values : [];
+  } catch {
+    return [];
+  }
+}
+
+export function matchesCtfOrder(
+  market: unknown,
+  input: { conditionId: string; targetTokenId: string; targetOutcome: string }
+) {
+  if (!isCtfMarket(market) || market.closed !== false || market.acceptingOrders !== true)
+    return false;
+  if (
+    typeof market.conditionId !== 'string' ||
+    market.conditionId.toLowerCase() !== input.conditionId.toLowerCase()
+  )
+    return false;
+  const outcomes = stringList(market.outcomes);
+  const tokens = stringList(market.clobTokenIds);
+  const index = outcomes.indexOf(input.targetOutcome);
+  return (
+    outcomes.length === 2 &&
+    tokens.length === 2 &&
+    index >= 0 &&
+    /^\d+$/.test(input.targetTokenId) &&
+    tokens[index] === input.targetTokenId
+  );
+}
+
 export class GammaController {
+  static async getMarket(id: string) {
+    if (!/^\d+$/.test(id)) return null;
+    return fetchGamma<unknown>(`/markets/${id}`);
+  }
+
   /**
    * List markets from Gamma API.
    */
@@ -128,11 +171,15 @@ export class GammaController {
       params.ascending = ascending;
     }
 
-    return fetchGamma<{
-      events?: unknown[];
+    const result = await fetchGamma<{
+      events?: Array<{ markets?: unknown[] }>;
       tags?: unknown[];
       profiles?: unknown[];
       pagination?: unknown;
     }>('/public-search', params);
+    const events = (result.events ?? [])
+      .map((event) => ({ ...event, markets: (event.markets ?? []).filter(isCtfMarket) }))
+      .filter((event) => event.markets.length > 0);
+    return { ...result, events };
   }
 }

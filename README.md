@@ -89,11 +89,11 @@ Turnkey-managed EOAs and per-club Polymarket Safes.
    Deposits/withdrawals are modeled in ledger entries per `(user, club, safeAddress)`.
 
 4. **Order execution (chainworker)**  
-   For each `PENDING` prediction round member:
+   The default mode is `settlement-only`. In `full` mode only new pUSD commitments on CTF markets are eligible. Legacy USDC.e commitments stay pending. The worker handles each eligible member individually.
    - Uses Turnkey (`sign_raw_payload`) to sign CLOB EIP-712 payloads with the club Turnkey wallet key.
    - Uses stored club-wallet CLOB creds.
    - Uses Safe address as `funderAddress`.
-   - Posts market BUY orders; writes order metadata to `PredictionRoundMember`.
+   - Records `SUBMITTING` before sending one CLOB V2 fill-or-kill BUY. Only confirmed matches advance the round. If confirmation is missing, reconcile the exchange order before changing the member state.
 
 5. **Settlement (chainworker)**  
    For `COMMITTED` rounds, polls market resolution, redeems winning positions, then writes payouts + PnL and appends ledger `PAYOUT` entries.
@@ -238,7 +238,7 @@ The web app will be available at http://localhost:3000
 
 ### Chainworker (`apps/chainworker/.env`)
 
-Important: `docker --env-file` does not strip quotes. Avoid quoting values in this file.
+Keep one assignment per key. The generator normalizes duplicate keys and removes dotenv wrappers when preparing the private Docker environment file. The last assignment wins. Never source this file as a shell script.
 
 | Variable                       | Description                       | Required |
 | ------------------------------ | --------------------------------- | -------- |
@@ -252,6 +252,9 @@ Important: `docker --env-file` does not strip quotes. Avoid quoting values in th
 | `POLYMARKET_CLOB_URL`          | CLOB base URL                     | No       |
 | `POLYMARKET_CHAIN_ID`          | Chain ID (Polygon mainnet is 137) | No       |
 | `CHAINWORKER_POLL_INTERVAL_MS` | Polling interval in ms            | No       |
+| `POLYMARKET_RELAYER_URL`       | Polygon relayer URL               | Yes      |
+| `POLYMARKET_BUILDER_CODE`      | Optional CLOB V2 bytes32 builder attribution | No |
+| `CHAINWORKER_MODE`             | `settlement-only` (default) or `full` | No |
 | `CHAINWORKER_BATCH_SIZE`       | Batch size for polling            | No       |
 
 ## Available Scripts
@@ -274,47 +277,38 @@ yarn lint             # Run linting
 
 ### Chainworker
 
-Local dev:
-
-```bash
-yarn chainworker:dev
-```
-
-Repair historical payouts by redeeming resolved winning positions on-chain:
-
-```bash
-yarn workspace @prediction-club/chainworker payouts:repair
-```
-
-Generate/normalize chainworker env values:
+Run offline checks with `yarn test:chainworker`. Use `yarn chainworker:dev` only with an appropriate database and credentials. Settlement mode writes to the database and can redeem winning positions. Keep one active worker per environment.
 
 ```bash
 yarn workspace @prediction-club/chainworker env:generate
+# Generate local build artifacts for a fresh checkout.
+yarn workspace @prediction-club/shared build
+yarn db:generate
 ```
 
-VM setup (installs Docker + Ops Agent, configures Docker log collection):
+The repair command previews eligible historical wins by default. Inspect the preview, on-chain balance and existing receipts before executing a specific repair. If a relay succeeded but no receipt was saved, reconcile that transaction first.
 
 ```bash
-apps/chainworker/vm-setup.sh
+yarn workspace @prediction-club/chainworker payouts:repair --round-id="${ROUND_ID:?set ROUND_ID first}"
+yarn workspace @prediction-club/chainworker payouts:repair --round-id="${ROUND_ID:?set ROUND_ID first}" --execute
 ```
 
-VM setup via gcloud SSH (uses `GCP_PROJECT_ID`, `GCP_ZONE`, `GCP_VM_NAME`):
+Configure `GCP_PROJECT_ID`, `GCP_ZONE` and `GCP_VM_NAME`. On an existing Docker VM with the Ops Agent and PyYAML, use the logging-only setup. For a fresh VM omit `LOGGING_ONLY=true`.
 
 ```bash
-apps/chainworker/vm-setup-remote.sh
+LOGGING_ONLY=true bash apps/chainworker/vm-setup.sh
+CHAINWORKER_MODE=settlement-only yarn chainworker:deploy
 ```
 
-Deploy to GCP VM (builds, pushes, then restarts container on the VM):
+Check the container health and public settlements. New orders are disabled by default. Before reopening, verify the [exchange restrictions](https://docs.polymarket.com/api-reference/geoblock) for the participants and service. The worker skips order execution when the exchange blocks its location or cannot confirm eligibility. Leave both switches off in close-only jurisdictions.
 
-```bash
-yarn chainworker:deploy
-```
+Only after confirming eligibility and testing the migrated worker, use `CHAINWORKER_MODE=full` for execution and `NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED=true` at web build time and for authorized agent commits. A Safe needs pUSD, exchange allowances and CTF operator permissions. Existing wallets can update approvals explicitly. The separate Protocol V2 market model is unsupported. For a previously published compatible image, set `SKIP_BUILD_PUSH=true` and `GCP_IMAGE_TAG=<tag>`.
 
-Skip build/push if you want to reuse the last image tag:
+The worker writes `/tmp/chainworker-heartbeat` after each complete poll. Docker reports unhealthy when the file stays stale for five minutes or three poll intervals, whichever is longer, plus check retries. Cloud Logging records successful cycles as `[chainworker] heartbeat ok=true failures=0` in `jsonPayload.log` under the `docker` log. Repeated round failures emit `ok=false`. A stuck poll, a database error or a stopped VM stops successful heartbeats entirely.
 
-```bash
-SKIP_BUILD_PUSH=true GCP_IMAGE_TAG=<tag> yarn chainworker:deploy
-```
+The production Cloud Monitoring policy opens incidents in Monitoring only. The `chainworker_poll_completed` counter matches both types of completed poll. The policy checks for fewer than one poll over five minutes, retests for one minute and treats missing data as a violation. Update the metric filter if replacing the VM changes its instance ID.
+
+For an individual round failure, search the Docker log for the round ID. For a negative-risk CTF win awaiting adapter permission, the affected wallet owner can review **Approve redemption** in Club Treasury. This grants the negative-risk collateral adapter operator access to all CTF holdings in that Safe until revoked. It gives no pUSD spending allowance. The worker retries on the next poll. Never restart a second worker or reset an uncertain submission to force a retry.
 
 Tail logs on the VM:
 

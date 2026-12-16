@@ -268,7 +268,7 @@ export function PredictionRoundListItem(props: PredictionRoundListItemProps) {
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-3">
           <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
             <div className="text-xs text-muted-foreground">Total stake</div>
-            <div className="break-words font-medium">${formatUsdAmount(round.stakeTotal)} USDC</div>
+            <div className="break-words font-medium">${formatUsdAmount(round.stakeTotal)} USD</div>
           </div>
           <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
             <div className="text-xs text-muted-foreground">Participants</div>

@@ -12,7 +12,7 @@ import {
   validationError,
 } from '@/lib/api';
 import { AuthError, requireAuth } from '@/lib/auth';
-import { POLYMARKET_CHAIN_ID, createPolymarketPublicClient, getUsdcTokenAddress } from '@/lib/polymarket';
+import { POLYMARKET_CHAIN_ID, createPolymarketPublicClient, getPusdTokenAddress } from '@/lib/polymarket';
 import { prisma } from '@prediction-club/db';
 
 const txHashPattern = /^0x[a-fA-F0-9]{64}$/;
@@ -39,9 +39,9 @@ async function verifyDepositTransfer(input: {
   amount: string;
   clubWalletAddress: string;
 }) {
-  const tokenAddress = getUsdcTokenAddress();
+  const tokenAddress = getPusdTokenAddress();
   if (!tokenAddress) {
-    throw new Error('USDC token address is not configured for this chain');
+    throw new Error('pUSD token address is not configured for this chain');
   }
 
   const publicClient = createPolymarketPublicClient();
@@ -60,7 +60,7 @@ async function verifyDepositTransfer(input: {
   }
 
   if (normalizeAddress(transaction.to) !== normalizeAddress(tokenAddress)) {
-    throw new Error('Transaction is not targeting the configured USDC token');
+    throw new Error('Transaction is not targeting the configured pUSD token');
   }
 
   const decoded = decodeFunctionData({

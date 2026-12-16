@@ -14,7 +14,8 @@
   "dependencies": {
     "@polymarket/builder-relayer-client": "^0.0.8",
     "@prediction-club/db": "*",
-    "@polymarket/clob-client": "^5.2.1",
+    "@prediction-club/shared": "*",
+    "@polymarket/clob-client-v2": "1.3.2",
     "@polymarket/builder-signing-sdk": "^0.0.8",
     "ethers": "^5.8.0",
     "dotenv": "^16.4.7",

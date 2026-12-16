@@ -16,6 +16,8 @@ type ClubWalletPayload = {
     automationReady: boolean;
     createdAt: string;
     balance: string;
+    pUsdBalance: string | null;
+    redemptionApproval: { roundId: string; title: string } | 'unavailable' | null;
   } | null;
 };
 
@@ -49,8 +51,30 @@ export function useClubWallet(slug?: string) {
     if (!slug) {
       throw new Error('Missing club slug');
     }
-    await initMutation.trigger();
+    await initMutation.trigger(undefined, { throwOnError: false });
     await mutate(clubWalletKey(slug));
+  };
+
+  const wallet = query.data?.data?.wallet ?? null;
+  type Approval = { walletId: string; roundId: string };
+  const redemption = useSWRMutation<ApiResponse<Approval>, Error, string | null, Approval>(
+    key ? `${key}/approve-redemption` : null,
+    (url: string | null, { arg }: { arg: Approval }) => {
+      if (!url) throw new Error('Sign in before approving redemption.');
+      return fetch<ApiResponse<Approval>>(url, {
+        method: 'POST',
+        body: JSON.stringify({ ...arg, intent: 'approve-negative-risk-redemption' }),
+      });
+    }
+  );
+  const approveRedemption = async () => {
+    const pending = wallet?.redemptionApproval;
+    if (!key || !wallet || !pending || pending === 'unavailable') return;
+    await redemption.trigger(
+      { walletId: wallet.id, roundId: pending.roundId },
+      { throwOnError: false }
+    );
+    await mutate(key);
   };
 
   const refreshWallet = async () => {
@@ -59,7 +83,13 @@ export function useClubWallet(slug?: string) {
   };
 
   return {
-    wallet: query.data?.data?.wallet ?? null,
+    wallet,
+    redemption: {
+      approve: approveRedemption,
+      isApproving: redemption.isMutating,
+      error: redemption.error,
+      approved: Boolean(wallet && redemption.data?.data?.walletId === wallet.id),
+    },
     isLoading: query.isLoading,
     error: query.error,
     initWallet,

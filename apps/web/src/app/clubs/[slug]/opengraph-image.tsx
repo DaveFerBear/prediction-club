@@ -6,20 +6,11 @@ import {
   type OpenRoundMemberLike,
 } from '@/lib/performance';
 import { fetchMidpointPrices } from '@/lib/polymarket-prices';
-import { POLYMARKET_CLOB_URL } from '@/lib/polymarket';
-
-type PricePoint = { t: number; p: number };
+import { fetchPriceHistory } from '@/lib/polymarket-history';
 
 async function fetchSparklinePoints(tokenId: string): Promise<string | null> {
   try {
-    const url = new URL('/prices-history', POLYMARKET_CLOB_URL);
-    url.searchParams.set('market', tokenId);
-    url.searchParams.set('interval', 'max');
-    url.searchParams.set('fidelity', '40');
-    const res = await fetch(url.toString());
-    if (!res.ok) return null;
-    const data = (await res.json()) as { history: PricePoint[] };
-    const pts = data.history;
+    const pts = await fetchPriceHistory(tokenId);
     if (!pts || pts.length < 2) return null;
 
     const prices = pts.map((p) => p.p);

@@ -22,13 +22,11 @@ export function useClubSetupStatus(input: { slug?: string; isMember: boolean }) 
   const walletProvisioningError = wallet?.provisioningError;
 
   const walletReady = Boolean(wallet && !wallet.isDisabled);
-  const provisioningReady = Boolean(
-    wallet && !wallet.isDisabled && wallet.provisioningStatus === 'READY'
-  );
+  const provisioningReady = Boolean(wallet && !wallet.isDisabled && wallet.automationReady);
   const funded = useMemo(() => {
     if (!wallet) return false;
     try {
-      return BigInt(wallet.balance) > 0n;
+      return BigInt(wallet.pUsdBalance ?? '0') >= 1_000_000n;
     } catch {
       return false;
     }
@@ -54,7 +52,11 @@ export function useClubSetupStatus(input: { slug?: string; isMember: boolean }) 
         : walletProvisioningStatus === 'FAILED'
           ? (walletProvisioningError ?? 'Provisioning failed. Retry initialize wallet.')
           : walletProvisioningStatus === 'READY'
-            ? 'Safe and trading credentials are ready.'
+            ? wallet?.pUsdBalance == null
+              ? 'Unable to check Polygon approvals. Refresh to retry.'
+              : wallet.automationReady
+                ? 'Safe and trading credentials are ready.'
+                : 'Update pUSD trading approvals in your club treasury.'
             : 'Waiting to provision.',
     active: authenticated && input.isMember,
     status:
@@ -70,7 +72,7 @@ export function useClubSetupStatus(input: { slug?: string; isMember: boolean }) 
   const fundedStep: ClubSetupStep = {
     id: 'funded',
     label: 'Safe funded',
-    hint: funded ? 'Balance detected.' : 'Send USDC to your club wallet.',
+    hint: funded ? 'Balance detected.' : 'Fund your club wallet with at least 1 pUSD.',
     active: authenticated && input.isMember && provisioningReady,
     status: funded ? 'complete' : 'idle',
   };
@@ -93,6 +95,7 @@ export function useClubSetupStatus(input: { slug?: string; isMember: boolean }) 
     walletLoading: walletState.isLoading,
     walletInitializing: walletState.isInitializing,
     walletInitError: walletState.initError,
+    redemption: walletState.redemption,
     initWallet: walletState.initWallet,
     refreshWallet: walletState.refreshWallet,
   };

@@ -1,8 +1,4 @@
-import {
-  prisma,
-  type ClubWallet,
-  type Prisma,
-} from '@prediction-club/db';
+import { prisma, type ClubWallet, type Prisma } from '@prediction-club/db';
 import {
   deriveClubWalletPolymarketCreds,
   ensureClubWalletApprovals,
@@ -12,7 +8,7 @@ import { createClubWalletForSubOrganization } from '@/lib/turnkey-server';
 
 export class ClubWalletController {
   static async ensureClubWallet(
-    input: { userId: string; clubId: string },
+    input: { userId: string; clubId: string; refreshApprovals?: boolean },
     tx: Prisma.TransactionClient = prisma
   ): Promise<ClubWallet> {
     const existing = await tx.clubWallet.findUnique({
@@ -89,24 +85,30 @@ export class ClubWalletController {
       throw new ClubWalletError('PROVISIONING_ERROR', 'Failed to initialize club wallet record');
     }
 
-    if (
+    if (wallet.isDisabled) {
+      throw new ClubWalletError('WALLET_DISABLED', 'Club wallet is disabled');
+    }
+
+    const alreadyProvisioned = Boolean(
       wallet.provisioningStatus === 'READY' &&
       wallet.polymarketSafeAddress &&
       wallet.polymarketApiKeyId &&
       wallet.polymarketApiSecret &&
       wallet.polymarketApiPassphrase
-    ) {
-      return wallet;
-    }
+    );
+    if (alreadyProvisioned && !input.refreshApprovals) return wallet;
 
-    await prisma.clubWallet.update({
-      where: { id: wallet.id },
-      data: {
-        provisioningStatus: 'PROVISIONING',
-        provisioningError: null,
-        lastProvisioningAttemptAt: new Date(),
-      },
-    });
+    // Existing Safes must stay usable for legacy positions during refresh.
+    if (!alreadyProvisioned) {
+      await prisma.clubWallet.update({
+        where: { id: wallet.id },
+        data: {
+          provisioningStatus: 'PROVISIONING',
+          provisioningError: null,
+          lastProvisioningAttemptAt: new Date(),
+        },
+      });
+    }
 
     try {
       const turnkeyInput = {
@@ -137,6 +139,8 @@ export class ClubWalletController {
         throw new Error('Polymarket approvals remain incomplete after relay execution');
       }
 
+      if (alreadyProvisioned) return wallet;
+
       const hasStoredCreds = Boolean(
         wallet.polymarketApiKeyId && wallet.polymarketApiSecret && wallet.polymarketApiPassphrase
       );
@@ -164,13 +168,15 @@ export class ClubWalletController {
         },
       });
     } catch (error) {
-      await prisma.clubWallet.update({
-        where: { id: wallet.id },
-        data: {
-          provisioningStatus: 'FAILED',
-          provisioningError: error instanceof Error ? error.message : String(error),
-        },
-      });
+      if (!alreadyProvisioned) {
+        await prisma.clubWallet.update({
+          where: { id: wallet.id },
+          data: {
+            provisioningStatus: 'FAILED',
+            provisioningError: error instanceof Error ? error.message : String(error),
+          },
+        });
+      }
 
       throw new ClubWalletError(
         'PROVISIONING_ERROR',

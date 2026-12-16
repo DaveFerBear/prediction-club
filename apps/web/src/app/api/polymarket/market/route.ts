@@ -1,8 +1,7 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { ClobClient } from '@polymarket/clob-client';
 import { apiResponse, validationError, serverError } from '@/lib/api';
-import { POLYMARKET_CHAIN_ID, POLYMARKET_CLOB_URL } from '@/lib/polymarket';
+import { createMarketDataClient, readPrice } from '@/lib/polymarket-prices';
 
 const paramsSchema = z.object({
   tokenId: z.string().min(1),
@@ -23,12 +22,12 @@ export async function GET(request: NextRequest) {
       return validationError(parsed.error.errors[0].message);
     }
 
-    const clobClient = new ClobClient(POLYMARKET_CLOB_URL, POLYMARKET_CHAIN_ID);
+    const clobClient = createMarketDataClient();
     const tokenId = parsed.data.tokenId;
 
     const [buyPrice, sellPrice, midpoint, orderbook] = await Promise.all([
-      clobClient.getPrice(tokenId, 'buy'),
-      clobClient.getPrice(tokenId, 'sell'),
+      clobClient.getPrice(tokenId, 'BUY'),
+      clobClient.getPrice(tokenId, 'SELL'),
       clobClient.getMidpoint(tokenId),
       clobClient.getOrderBook(tokenId),
     ]);
@@ -36,9 +35,9 @@ export async function GET(request: NextRequest) {
     return apiResponse({
       tokenId,
       price: {
-        buy: buyPrice ?? null,
-        sell: sellPrice ?? null,
-        midpoint: midpoint ?? null,
+        buy: readPrice(buyPrice, 'price'),
+        sell: readPrice(sellPrice, 'price'),
+        midpoint: readPrice(midpoint, 'mid'),
       },
       orderbook: {
         bids: orderbook?.bids ?? [],

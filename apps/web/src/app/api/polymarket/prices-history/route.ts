@@ -1,19 +1,19 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { apiResponse, validationError, serverError } from '@/lib/api';
-import { POLYMARKET_CLOB_URL } from '@/lib/polymarket';
+import { fetchPriceHistory } from '@/lib/polymarket-history';
 
 const paramsSchema = z.object({
-  tokenId: z.string().min(1),
-  interval: z.string().default('max'),
-  fidelity: z.coerce.number().int().positive().default(60),
+  tokenId: z.string().regex(/^\d+$/),
+  interval: z.enum(['max', 'all', '1m', '1w', '1d', '6h', '1h']).default('max'),
+  fidelity: z.coerce.number().int().positive().max(1440).optional(),
 });
 
-export type PriceHistoryPoint = { t: number; p: number };
+export type { PriceHistoryPoint } from '@/lib/polymarket-history';
 
 /**
  * GET /api/polymarket/prices-history
- * Proxy to Polymarket CLOB /prices-history endpoint.
+ * Keep the chart's point format stable across Data API revisions.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -29,19 +29,8 @@ export async function GET(request: NextRequest) {
     }
 
     const { tokenId, interval, fidelity } = parsed.data;
-    const url = new URL('/prices-history', POLYMARKET_CLOB_URL);
-    url.searchParams.set('market', tokenId);
-    url.searchParams.set('interval', interval);
-    url.searchParams.set('fidelity', fidelity.toString());
-
-    const res = await fetch(url.toString());
-    if (!res.ok) {
-      console.error('Polymarket prices-history error:', res.status, await res.text());
-      return serverError('Failed to fetch price history');
-    }
-
-    const data = (await res.json()) as { history: PriceHistoryPoint[] };
-    return apiResponse(data);
+    const history = await fetchPriceHistory(tokenId, interval, fidelity);
+    return apiResponse({ history });
   } catch (error) {
     console.error('Error fetching Polymarket price history:', error);
     return serverError();

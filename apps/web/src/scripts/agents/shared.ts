@@ -117,11 +117,11 @@ export function parseUsdcToBaseUnits(amount: string, minBaseUnits = 1_000_000n) 
   try {
     parsed = parseUnits(amount.trim(), 6);
   } catch {
-    throw new Error(`Invalid USDC amount: ${amount}`);
+    throw new Error(`Invalid pUSD amount: ${amount}`);
   }
 
   if (parsed < minBaseUnits) {
-    throw new Error('Amount must be at least 1.00 USDC');
+    throw new Error('Amount must be at least 1.00 pUSD');
   }
 
   return parsed;

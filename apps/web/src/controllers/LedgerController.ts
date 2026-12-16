@@ -20,7 +20,7 @@ export class LedgerController {
     txHash?: string | null;
     metadata?: Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput;
   }) {
-    const { safeAddress, clubId, userId, amount, asset = 'USDC.e', txHash, metadata } = input;
+    const { safeAddress, clubId, userId, amount, asset = 'pUSD', txHash, metadata } = input;
     await prisma.ledgerEntry.create({
       data: {
         safeAddress,

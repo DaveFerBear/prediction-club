@@ -5,7 +5,7 @@ import { parseUnits } from 'viem';
 import { utils } from 'ethers';
 import { useSWRConfig } from 'swr';
 import { useApi } from './use-api';
-import { POLYMARKET_CHAIN_ID, getTargetChainHex, getUsdcTokenAddress } from '@/lib/polymarket';
+import { POLYMARKET_CHAIN_ID, getTargetChainHex, getPusdTokenAddress } from '@/lib/polymarket';
 
 type DepositState =
   | { tag: 'idle' }
@@ -112,17 +112,17 @@ export function useClubWalletDeposit(slug: string) {
   }) => {
     const trimmed = input.amount.trim();
     if (!/^\d+(\.\d{1,6})?$/.test(trimmed)) {
-      dispatch({ type: 'set', state: { tag: 'error', message: 'Enter a valid USDC amount.' } });
+      dispatch({ type: 'set', state: { tag: 'error', message: 'Enter a valid pUSD amount.' } });
       return;
     }
 
-    const tokenAddress = getUsdcTokenAddress();
+    const tokenAddress = getPusdTokenAddress();
     if (!tokenAddress) {
       dispatch({
         type: 'set',
         state: {
           tag: 'error',
-          message: 'USDC token address is not configured for the current chain.',
+          message: 'pUSD token address is not configured for the current chain.',
         },
       });
       return;

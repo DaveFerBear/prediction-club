@@ -1,7 +1,16 @@
+import { newOrdersEnabled } from '@/lib/order-availability';
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { PredictionRoundController, PredictionRoundError } from '@/controllers';
-import { apiResponse, apiError, validationError, notFoundError, forbiddenError, unauthorizedError, serverError } from '@/lib/api';
+import {
+  apiResponse,
+  apiError,
+  validationError,
+  notFoundError,
+  forbiddenError,
+  unauthorizedError,
+  serverError,
+} from '@/lib/api';
 import { requireAuth, AuthError } from '@/lib/auth';
 const createPredictionRoundSchema = z.object({
   conditionId: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
@@ -19,7 +28,7 @@ const createPredictionRoundSchema = z.object({
   commitAmount: z
     .string()
     .regex(/^\d+$/, 'commitAmount must be a base-unit integer string')
-    .refine((value) => BigInt(value) >= 1_000_000n, 'Minimum order amount is 1.00 USDC'),
+    .refine((value) => BigInt(value) >= 1_000_000n, 'Minimum order amount is 1.00 pUSD'),
   targetTokenId: z.string().min(1),
   targetOutcome: z.string().min(1),
 });
@@ -28,10 +37,7 @@ const createPredictionRoundSchema = z.object({
  * POST /api/clubs/[slug]/predictions
  * Create a new prediction round
  */
-export async function POST(
-  request: NextRequest,
-  { params }: { params: { slug: string } }
-) {
+export async function POST(request: NextRequest, { params }: { params: { slug: string } }) {
   try {
     const user = await requireAuth(request);
 
@@ -54,6 +60,7 @@ export async function POST(
       return unauthorizedError(error.message);
     }
     if (error instanceof PredictionRoundError) {
+      if (error.code === 'ORDERS_PAUSED') return apiError(error.code, error.message, 503);
       if (error.code === 'CLUB_NOT_FOUND') {
         return notFoundError('Club');
       }
@@ -71,10 +78,7 @@ export async function POST(
  * GET /api/clubs/[slug]/predictions
  * List predictions for a club
  */
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { slug: string } }
-) {
+export async function GET(request: NextRequest, { params }: { params: { slug: string } }) {
   try {
     const { searchParams } = new URL(request.url);
     const page = parseInt(searchParams.get('page') || '1');
@@ -88,7 +92,7 @@ export async function GET(
       status,
     });
 
-    return apiResponse(result);
+    return apiResponse({ ...result, newOrdersEnabled });
   } catch (error) {
     if (error instanceof PredictionRoundError && error.code === 'CLUB_NOT_FOUND') {
       return notFoundError('Club');

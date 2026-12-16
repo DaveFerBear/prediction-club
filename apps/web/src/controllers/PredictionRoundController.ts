@@ -1,4 +1,8 @@
+import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
 import { prisma } from '@prediction-club/db';
+import { isAddress } from 'viem';
+import { readTradingStatus } from '@/lib/polymarket-collateral';
+import { GammaController, matchesCtfOrder } from './GammaController';
 import { ClubController, ClubError } from './ClubController';
 import { ClubWalletController, ClubWalletError } from './ClubWalletController';
 import { LedgerController, LedgerError } from './LedgerController';
@@ -29,6 +33,7 @@ export class PredictionRoundController {
    * Create a new prediction round (commit funds to a market)
    */
   static async createPredictionRound(input: CreatePredictionRoundInput) {
+    if (!newOrdersEnabled) throw new LedgerError('ORDERS_PAUSED', ordersPausedMessage);
     const {
       clubSlug,
       conditionId,
@@ -45,6 +50,11 @@ export class PredictionRoundController {
     const club = await this.getClubOrThrow(clubSlug);
 
     await this.requireAdminOrThrow(club.id, adminUserId);
+
+    const market = await GammaController.getMarket(marketId);
+    if (!matchesCtfOrder(market, input)) {
+      throw new LedgerError('UNSUPPORTED_MARKET', 'Select an open CTF market and a valid outcome.');
+    }
 
     const activeMembers = await ClubController.getActiveMembers(club.id);
     if (activeMembers.length === 0) {
@@ -87,12 +97,72 @@ export class PredictionRoundController {
       throw error;
     }
 
+    // Legacy USDC.e ledger entries and old READY flags cannot establish current
+    // buying power. Check each member without submitting approvals or wrapping funds.
+    const balances = await Promise.all(
+      Array.from(clubWalletByUser, async ([userId, { safeAddress }]) => {
+        if (!isAddress(safeAddress))
+          throw new LedgerError('INVALID_SAFE', 'Invalid club Safe address');
+        const trading = await readTradingStatus(safeAddress);
+        if (!trading.ready) {
+          throw new LedgerError(
+            'APPROVALS_REQUIRED',
+            'A member needs to update trading approvals in the club treasury.'
+          );
+        }
+        return [userId, trading.balance] as const;
+      })
+    );
+
     const predictionRound = await prisma.$transaction(async (tx) => {
+      // Redemption sweeps a Safe's entire condition. Serialize concurrent web
+      // and agent requests on the club row before checking for an open round.
+      await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${club.id} FOR UPDATE`;
+      const overlapping = await tx.predictionRound.findFirst({
+        where: {
+          clubId: club.id,
+          conditionId: { equals: conditionId, mode: 'insensitive' },
+          status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
+        },
+        select: { id: true },
+      });
+      if (overlapping) {
+        throw new LedgerError(
+          'ACTIVE_CONDITION',
+          'This club already has an unsettled prediction for this market.'
+        );
+      }
+
+      // A pending BUY may still be absent from the on-chain balance. Reserve
+      // its full budget under the same club lock as the new commitments.
+      const pending = await tx.ledgerEntry.findMany({
+        where: {
+          clubId: club.id,
+          userId: { in: memberIds },
+          asset: 'pUSD',
+          type: 'COMMIT',
+          predictionRound: { status: 'PENDING' },
+        },
+        select: { userId: true, amount: true },
+      });
+      const available = new Map(balances);
+      for (const entry of pending) {
+        const signedAmount = BigInt(entry.amount);
+        if (signedAmount >= 0n)
+          throw new LedgerError('INVALID_COMMIT', 'Invalid pending commitment.');
+        available.set(entry.userId, (available.get(entry.userId) ?? 0n) + signedAmount);
+      }
+      if (memberIds.some((userId) => (available.get(userId) ?? 0n) < BigInt(commitAmount))) {
+        throw new LedgerError(
+          'INSUFFICIENT_PUSD',
+          'A member has insufficient pUSD available after pending commitments.'
+        );
+      }
       const created = await tx.predictionRound.create({
         data: {
           clubId: club.id,
           createdByUserId: adminUserId,
-          conditionId,
+          conditionId: conditionId.toLowerCase(),
           marketId,
           marketSlug,
           marketTitle,
@@ -123,7 +193,7 @@ export class PredictionRoundController {
           predictionRoundId: created.id,
           type: 'COMMIT',
           amount: `-${commitAmount}`,
-          asset: 'USDC.e',
+          asset: 'pUSD',
           metadata: undefined,
           txHash: undefined,
         })),

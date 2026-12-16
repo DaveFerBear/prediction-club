@@ -67,7 +67,7 @@ export function ClubDepositPopover(props: {
         <div>
           <div className="text-sm font-medium">Fund your club wallet</div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Sign an ERC-20 transfer in your browser wallet.
+            Sign a pUSD transfer on Polygon in your browser wallet. USDC.e cannot fund new orders.
           </p>
         </div>
 
@@ -79,7 +79,7 @@ export function ClubDepositPopover(props: {
           <>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground" htmlFor="club-deposit-amount">
-                Amount (USDC)
+                Amount (pUSD)
               </label>
               <Input
                 id="club-deposit-amount"

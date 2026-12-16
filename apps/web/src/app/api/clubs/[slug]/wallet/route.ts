@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { clubWalletSummary } from '@/lib/club-wallet-summary';
 import { ClubController, ClubError } from '@/controllers';
 import {
   apiResponse,
@@ -29,6 +30,8 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       },
       select: {
         id: true,
+        userId: true,
+        clubId: true,
         turnkeyWalletAddress: true,
         polymarketSafeAddress: true,
         provisioningStatus: true,
@@ -43,32 +46,7 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       return apiResponse({ wallet: null });
     }
 
-    const ledgerEntries = await prisma.ledgerEntry.findMany({
-      where: {
-        userId: user.id,
-        clubId: club.id,
-        safeAddress: wallet.polymarketSafeAddress ?? '__not-ready__',
-      },
-      select: {
-        amount: true,
-      },
-    });
-    const balance = ledgerEntries.reduce((sum, entry) => sum + BigInt(entry.amount), 0n).toString();
-
-    return apiResponse({
-      wallet: {
-        id: wallet.id,
-        turnkeyWalletAddress: wallet.turnkeyWalletAddress,
-        walletAddress: wallet.polymarketSafeAddress,
-        isDisabled: wallet.isDisabled,
-        turnkeyWalletAccountId: wallet.turnkeyWalletAccountId,
-        provisioningStatus: wallet.provisioningStatus,
-        provisioningError: wallet.provisioningError,
-        createdAt: wallet.createdAt,
-        automationReady: wallet.provisioningStatus === 'READY',
-        balance,
-      },
-    });
+    return apiResponse({ wallet: await clubWalletSummary(wallet) });
   } catch (error) {
     if (error instanceof AuthError) {
       return unauthorizedError(error.message);

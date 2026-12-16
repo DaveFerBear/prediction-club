@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
 import { formatUsdAmount } from '@prediction-club/shared';
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { useSWRConfig } from 'swr';
@@ -242,7 +243,17 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
             />
           }
           actionPanel={
-            isMember ? (
+            isMember && !newOrdersEnabled ? (
+              <ClubActionPanel
+                title="Settlement only"
+                description={ordersPausedMessage}
+                primaryAction={
+                  <Button asChild variant="outline" className="w-full">
+                    <a href="#club-treasury">View club treasury</a>
+                  </Button>
+                }
+              />
+            ) : isMember ? (
               <ClubActionPanel
                 title="Next action"
                 description="Use your club treasury to participate in autonomous trading rounds."
@@ -260,7 +271,7 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
                     <ClubDepositPopover
                       slug={params.slug}
                       walletAddress={setup.wallet?.walletAddress ?? null}
-                      canDeposit={setup.authenticated}
+                      canDeposit={setup.authenticated && setup.wallet?.automationReady === true}
                       triggerLabel="Deposit into club"
                       triggerVariant="default"
                       triggerSize="default"
@@ -273,7 +284,7 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
                     <ClubDepositPopover
                       slug={params.slug}
                       walletAddress={setup.wallet?.walletAddress ?? null}
-                      canDeposit={setup.authenticated}
+                      canDeposit={setup.authenticated && setup.wallet?.automationReady === true}
                       triggerLabel="Deposit into club"
                       triggerVariant="outline"
                       triggerSize="sm"
@@ -287,7 +298,12 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
                 title="Join this club"
                 description="Apply to join this club and start participating in rounds."
                 primaryAction={
-                  <Button type="button" onClick={handleApply} disabled={isApplying} className="w-full">
+                  <Button
+                    type="button"
+                    onClick={handleApply}
+                    disabled={isApplying}
+                    className="w-full"
+                  >
                     {isApplying ? 'Submitting...' : 'Apply to Join'}
                   </Button>
                 }
@@ -309,31 +325,39 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
         />
 
         {isMember ? (
-          <section className="grid gap-4 lg:grid-cols-2">
-            <Card className="h-full border-[color:var(--club-border-soft)] shadow-sm">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-3">
-                  <span>Your Club Setup</span>
-                  {setup.ready ? (
-                    <CheckCircle2
-                      className="h-7 w-7 text-[color:var(--club-success)]"
-                      aria-label="Setup complete"
-                    />
-                  ) : null}
-                </CardTitle>
-                <CardDescription>Complete this checklist to enable autonomous trading.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <p className="rounded-lg border border-[color:var(--club-border-soft)] bg-white px-3 py-2 text-sm font-medium text-[color:var(--club-text-primary)]">
-                  {nextSetupAction}
-                </p>
-                <ClubSetupChecklist steps={setup.steps} />
-              </CardContent>
-            </Card>
+          <section
+            id="club-treasury"
+            className={newOrdersEnabled ? 'grid gap-4 lg:grid-cols-2' : 'scroll-mt-20'}
+          >
+            {newOrdersEnabled && (
+              <Card className="h-full border-[color:var(--club-border-soft)] shadow-sm">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-3">
+                    <span>Your Club Setup</span>
+                    {setup.ready ? (
+                      <CheckCircle2
+                        className="h-7 w-7 text-[color:var(--club-success)]"
+                        aria-label="Setup complete"
+                      />
+                    ) : null}
+                  </CardTitle>
+                  <CardDescription>
+                    Complete this checklist to enable autonomous trading.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <p className="rounded-lg border border-[color:var(--club-border-soft)] bg-white px-3 py-2 text-sm font-medium text-[color:var(--club-text-primary)]">
+                    {nextSetupAction}
+                  </p>
+                  <ClubSetupChecklist steps={setup.steps} />
+                </CardContent>
+              </Card>
+            )}
 
             <ClubTreasuryCard
               wallet={setup.wallet}
               onInitWallet={setup.initWallet}
+              redemption={setup.redemption}
               onRefreshWallet={setup.refreshWallet}
               onWithdraw={handleRequestWithdraw}
               walletInitializing={setup.walletInitializing}
@@ -365,7 +389,7 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
                   <CardContent className="py-10 text-center">
                     <div className="text-4xl">📈</div>
                     <p className="mt-3 text-muted-foreground">No predictions yet</p>
-                    {isAdmin ? (
+                    {isAdmin && newOrdersEnabled ? (
                       <Link href={`/clubs/${club.slug}/predict`} className="mt-4 inline-block">
                         <Button size="sm">Make first prediction</Button>
                       </Link>
@@ -383,7 +407,9 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
           </div>
 
           <section>
-            <h2 className="mb-4 text-2xl font-semibold text-[color:var(--club-text-primary)]">Members</h2>
+            <h2 className="mb-4 text-2xl font-semibold text-[color:var(--club-text-primary)]">
+              Members
+            </h2>
             <Card className="border-[color:var(--club-border-soft)] bg-white shadow-sm">
               <CardContent className="py-4">
                 {club.members.length === 0 ? (
@@ -431,8 +457,12 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
                 </CardHeader>
                 <CardContent>
                   <form onSubmit={handleSaveClub} className="space-y-4">
-                    {clubSaveError ? <p className="text-sm text-destructive">{clubSaveError}</p> : null}
-                    {clubSaveSuccess ? <p className="text-sm text-green-600">{clubSaveSuccess}</p> : null}
+                    {clubSaveError ? (
+                      <p className="text-sm text-destructive">{clubSaveError}</p>
+                    ) : null}
+                    {clubSaveSuccess ? (
+                      <p className="text-sm text-green-600">{clubSaveSuccess}</p>
+                    ) : null}
 
                     <div className="space-y-2">
                       <label className="text-sm font-medium">Club name</label>

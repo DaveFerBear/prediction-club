@@ -1,66 +1,23 @@
 import { BuilderConfig } from '@polymarket/builder-signing-sdk';
-import { ClobClient } from '@polymarket/clob-client';
-import { RelayClient, type Transaction as RelayTransaction } from '@polymarket/builder-relayer-client';
+import { ClobClient, SignatureTypeV2 } from '@polymarket/clob-client-v2';
+import { RelayClient } from '@polymarket/builder-relayer-client';
 import { getContractConfig } from '@polymarket/builder-relayer-client/dist/config';
 import { deriveSafe } from '@polymarket/builder-relayer-client/dist/builder/derive';
 import { utils as ethersUtils } from 'ethers';
-import {
-  createWalletClient,
-  encodeFunctionData,
-  erc20Abi,
-  hashMessage,
-  hashTypedData,
-  http,
-  type Address,
-} from 'viem';
+import { createWalletClient, hashMessage, hashTypedData, http, type Address } from 'viem';
 import { toAccount } from 'viem/accounts';
 import { polygon, polygonAmoy } from 'viem/chains';
-import {
-  POLYMARKET_CHAIN_ID,
-  POLYMARKET_CLOB_URL,
-  createPolymarketPublicClient,
-  getCtfTokenAddress,
-  getPolymarketApprovalAddresses,
-  getUsdcTokenAddress,
-} from '@/lib/polymarket';
+import { POLYMARKET_CHAIN_ID, POLYMARKET_CLOB_URL } from '@/lib/polymarket';
+import { buildApprovalTransactions, readTradingStatus } from './polymarket-collateral';
+import { isRedemptionApproved, redemptionApprovalTransaction } from './club-redemption';
 import { signDigestWithTurnkey } from '@/lib/turnkey-server';
 
 const addressPattern = /^0x[a-fA-F0-9]{40}$/;
-const maxApprovalAmount = 2n ** 256n - 1n;
-
-const erc1155ApprovalAbi = [
-  {
-    type: 'function',
-    stateMutability: 'view',
-    name: 'isApprovedForAll',
-    inputs: [
-      { name: 'account', type: 'address' },
-      { name: 'operator', type: 'address' },
-    ],
-    outputs: [{ name: '', type: 'bool' }],
-  },
-  {
-    type: 'function',
-    stateMutability: 'nonpayable',
-    name: 'setApprovalForAll',
-    inputs: [
-      { name: 'operator', type: 'address' },
-      { name: 'approved', type: 'bool' },
-    ],
-    outputs: [],
-  },
-] as const;
 
 type TurnkeyRelaySignerInput = {
   organizationId: string;
   walletAccountId: string;
   walletAddress: Address;
-};
-
-export type ClubWalletApprovalStatus = {
-  ready: boolean;
-  usdcApprovals: Record<string, boolean>;
-  ctfApprovals: Record<string, boolean>;
 };
 
 export type ClubWalletProvisioningResult = {
@@ -172,98 +129,12 @@ function createRelayClient(input: TurnkeyRelaySignerInput) {
     chain: getChain(),
     transport: getTransport(),
   });
-  return new RelayClient(
-    getRelayerUrl(),
-    POLYMARKET_CHAIN_ID,
-    walletClient,
-    getBuilderConfig()
-  );
+  return new RelayClient(getRelayerUrl(), POLYMARKET_CHAIN_ID, walletClient, getBuilderConfig());
 }
 
-class TurnkeyClobSigner {
-  constructor(
-    private readonly organizationId: string,
-    private readonly walletAccountId: string,
-    private readonly walletAddress: Address
-  ) {}
-
-  async getAddress(): Promise<string> {
-    return this.walletAddress;
-  }
-
-  async _signTypedData(
-    domain: Record<string, unknown>,
-    types: Record<string, Array<{ name: string; type: string }>>,
-    value: Record<string, unknown>
-  ): Promise<string> {
-    const digest = ethersUtils._TypedDataEncoder.hash(
-      domain as Parameters<typeof ethersUtils._TypedDataEncoder.hash>[0],
-      types,
-      value
-    );
-    return signDigestWithTurnkey({
-      organizationId: this.organizationId,
-      signWithCandidates: getSignWithCandidates(this.walletAddress, this.walletAccountId),
-      digestHex: digest,
-    });
-  }
-}
-
-function getTradingConfig() {
-  const usdc = getUsdcTokenAddress();
-  const ctf = getCtfTokenAddress();
-  const approvalAddresses = getPolymarketApprovalAddresses().map((value) => normalizeAddress(value));
-
-  if (!usdc) {
-    throw new Error('USDC token address is not configured');
-  }
-  if (!ctf) {
-    throw new Error('CTF token address is not configured');
-  }
-  if (approvalAddresses.length === 0) {
-    throw new Error('Polymarket approval addresses are not configured');
-  }
-
-  return {
-    usdc: normalizeAddress(usdc),
-    ctf: normalizeAddress(ctf),
-    approvalAddresses,
-  };
-}
-
-async function getClubWalletApprovalStatus(input: {
-  walletAddress: Address;
-}): Promise<ClubWalletApprovalStatus> {
-  const publicClient = createPolymarketPublicClient();
-  const { usdc, ctf, approvalAddresses } = getTradingConfig();
-
-  const usdcApprovals: Record<string, boolean> = {};
-  for (const target of approvalAddresses) {
-    const allowance = await publicClient.readContract({
-      address: usdc,
-      abi: erc20Abi,
-      functionName: 'allowance',
-      args: [input.walletAddress, target],
-    });
-    usdcApprovals[target] = allowance > 0n;
-  }
-
-  const ctfApprovals: Record<string, boolean> = {};
-  for (const target of approvalAddresses) {
-    const isApproved = await publicClient.readContract({
-      address: ctf,
-      abi: erc1155ApprovalAbi,
-      functionName: 'isApprovedForAll',
-      args: [input.walletAddress, target],
-    });
-    ctfApprovals[target] = isApproved;
-  }
-
-  const ready = approvalAddresses.every((target) => usdcApprovals[target] && ctfApprovals[target]);
-  return { ready, usdcApprovals, ctfApprovals };
-}
-
-export async function ensureClubWalletSafeAddress(input: TurnkeyRelaySignerInput): Promise<Address> {
+export async function ensureClubWalletSafeAddress(
+  input: TurnkeyRelaySignerInput
+): Promise<Address> {
   const relayClient = createRelayClient(input);
   const contractConfig = getContractConfig(POLYMARKET_CHAIN_ID);
   const safeAddress = normalizeAddress(
@@ -282,67 +153,44 @@ export async function ensureClubWalletSafeAddress(input: TurnkeyRelaySignerInput
   return safeAddress;
 }
 
+export async function approveClubRedemption(
+  input: TurnkeyRelaySignerInput & { safeAddress: Address }
+) {
+  const factory = getContractConfig(POLYMARKET_CHAIN_ID).SafeContracts.SafeFactory;
+  const derived = deriveSafe(input.walletAddress, factory);
+  if (
+    POLYMARKET_CHAIN_ID !== polygon.id ||
+    normalizeAddress(derived) !== normalizeAddress(input.safeAddress)
+  ) {
+    throw new Error('Invalid club Safe');
+  }
+  if (await isRedemptionApproved(input.safeAddress)) return;
+  const response = await createRelayClient(input).execute(
+    [redemptionApprovalTransaction()],
+    'club-wallet-redemption-approval'
+  );
+  if (!(await response.wait()) || !(await isRedemptionApproved(input.safeAddress))) {
+    throw new Error('Could not verify redemption approval');
+  }
+}
+
 export async function ensureClubWalletApprovals(
   input: TurnkeyRelaySignerInput & { safeAddress: Address }
 ) {
-  const relayClient = createRelayClient(input);
-  const { usdc, ctf, approvalAddresses } = getTradingConfig();
-  const approvalStatus = await getClubWalletApprovalStatus({
-    walletAddress: input.safeAddress,
-  });
-
+  const approvalStatus = await readTradingStatus(input.safeAddress);
   if (approvalStatus.ready) {
-    return {
-      approvalTxHashes: [] as string[],
-      approvalStatus,
-    };
+    return { approvalTxHashes: [] as string[], approvalStatus };
   }
 
-  const txs: RelayTransaction[] = [];
-  for (const target of approvalAddresses) {
-    if (!approvalStatus.usdcApprovals[target]) {
-      txs.push({
-        to: usdc,
-        value: '0',
-        data: encodeFunctionData({
-          abi: erc20Abi,
-          functionName: 'approve',
-          args: [target, maxApprovalAmount],
-        }),
-      });
-    }
-
-    if (!approvalStatus.ctfApprovals[target]) {
-      txs.push({
-        to: ctf,
-        value: '0',
-        data: encodeFunctionData({
-          abi: erc1155ApprovalAbi,
-          functionName: 'setApprovalForAll',
-          args: [target, true],
-        }),
-      });
-    }
-  }
-
-  if (txs.length === 0) {
-    return {
-      approvalTxHashes: [] as string[],
-      approvalStatus: await getClubWalletApprovalStatus({
-        walletAddress: input.safeAddress,
-      }),
-    };
-  }
-
+  const relayClient = createRelayClient(input);
+  const txs = buildApprovalTransactions(approvalStatus);
   const response = await relayClient.execute(txs, 'club-wallet-approvals');
   const result = await response.wait();
   if (!result) {
     throw new Error('Polymarket approval relay transaction failed');
   }
 
-  const refreshedStatus = await getClubWalletApprovalStatus({
-    walletAddress: input.safeAddress,
-  });
+  const refreshedStatus = await readTradingStatus(input.safeAddress);
   return {
     approvalTxHashes: [response.transactionHash, result.transactionHash].filter(Boolean),
     approvalStatus: refreshedStatus,
@@ -352,24 +200,18 @@ export async function ensureClubWalletApprovals(
 export async function deriveClubWalletPolymarketCreds(
   input: TurnkeyRelaySignerInput & { safeAddress: Address }
 ) {
-  const signer = new TurnkeyClobSigner(
-    input.organizationId,
-    input.walletAccountId,
-    input.walletAddress
-  );
-
-  const clobClient = new ClobClient(
-    POLYMARKET_CLOB_URL,
-    POLYMARKET_CHAIN_ID,
-    signer as never,
-    undefined,
-    undefined,
-    input.safeAddress,
-    undefined,
-    undefined,
-    getBuilderConfig(),
-    () => signer as never
-  );
+  const signer = createWalletClient({
+    account: createTurnkeyViemAccount(input),
+    chain: getChain(),
+    transport: getTransport(),
+  });
+  const clobClient = new ClobClient({
+    host: POLYMARKET_CLOB_URL,
+    chain: POLYMARKET_CHAIN_ID,
+    signer,
+    signatureType: SignatureTypeV2.POLY_GNOSIS_SAFE,
+    funderAddress: input.safeAddress,
+  });
 
   const creds = await clobClient.createOrDeriveApiKey();
   if (!creds.key || !creds.secret || !creds.passphrase) {
@@ -383,7 +225,9 @@ export async function deriveClubWalletPolymarketCreds(
   };
 }
 
-export async function provisionClubWallet(input: TurnkeyRelaySignerInput): Promise<ClubWalletProvisioningResult> {
+export async function provisionClubWallet(
+  input: TurnkeyRelaySignerInput
+): Promise<ClubWalletProvisioningResult> {
   const safeAddress = await ensureClubWalletSafeAddress(input);
   const { approvalStatus, approvalTxHashes } = await ensureClubWalletApprovals({
     ...input,

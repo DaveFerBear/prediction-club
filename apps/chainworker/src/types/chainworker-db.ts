@@ -5,6 +5,7 @@ export const pendingRoundSelect = Prisma.validator<Prisma.PredictionRoundSelect>
   clubId: true,
   conditionId: true,
   marketId: true,
+  marketEndAt: true,
   marketSlug: true,
   targetOutcome: true,
   targetTokenId: true,
@@ -61,6 +62,7 @@ export type RoundMember = Prisma.PredictionRoundMemberGetPayload<{
 };
 
 export type MemberPayout = Pick<PredictionRoundMember, 'userId' | 'payoutAmount'> & {
+  asset?: 'pUSD' | 'USDC.e';
   pnlAmount?: PredictionRoundMember['pnlAmount'];
   redeemedAmount?: PredictionRoundMember['redeemedAmount'];
   redemptionTxHash?: PredictionRoundMember['redemptionTxHash'];
