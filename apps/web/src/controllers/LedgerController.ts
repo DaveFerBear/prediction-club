@@ -1,4 +1,6 @@
 import { prisma } from '@prediction-club/db';
+import { erc20Abi, parseEventLogs, type TransactionReceipt } from 'viem';
+import { getPusdTokenAddress } from '@/lib/polymarket';
 import type { Prisma } from '@prediction-club/db';
 import { sumLedgerAmounts } from '@prediction-club/shared';
 
@@ -16,23 +18,85 @@ export class LedgerController {
     clubId: string;
     userId: string;
     amount: string;
-    asset?: string;
-    txHash?: string | null;
-    metadata?: Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput;
+    txHash: string;
+    receipt: () => Promise<TransactionReceipt>;
+    metadata?: Prisma.InputJsonValue;
   }) {
-    const { safeAddress, clubId, userId, amount, asset = 'pUSD', txHash, metadata } = input;
-    await prisma.ledgerEntry.create({
-      data: {
-        safeAddress,
-        clubId,
-        userId,
-        type: 'DEPOSIT',
-        amount,
-        asset,
-        txHash,
-        metadata,
-      },
+    const { safeAddress, clubId, userId, metadata } = input;
+    const amount = BigInt(input.amount);
+    const txHash = input.txHash.toLowerCase();
+    const token = getPusdTokenAddress()?.toLowerCase();
+    if (!token || amount <= 0n || !/^0x[a-f0-9]{64}$/.test(txHash)) {
+      throw new LedgerError('INVALID_DEPOSIT', 'Invalid pUSD deposit.');
+    }
+
+    // Older rows have random IDs and may use mixed-case hashes. Never silently
+    // accept an ambiguous history or replay a transfer for a different wallet.
+    async function alreadyRecorded() {
+      const rows = await prisma.ledgerEntry.findMany({
+        where: { type: 'DEPOSIT', txHash: { equals: txHash, mode: 'insensitive' } },
+        select: { clubId: true, userId: true, safeAddress: true, asset: true, amount: true },
+        take: 2,
+      });
+      const [row] = rows;
+      if (!row) return false;
+      if (
+        rows.length > 1 ||
+        row.clubId !== clubId ||
+        row.userId !== userId ||
+        row.safeAddress.toLowerCase() !== safeAddress.toLowerCase() ||
+        row.asset !== 'pUSD' ||
+        BigInt(row.amount) !== amount
+      ) {
+        throw new LedgerError('DEPOSIT_CONFLICT', 'This transfer does not match the deposit.');
+      }
+      return true;
+    }
+
+    if (await alreadyRecorded()) return { duplicate: true };
+    const receipt = await input.receipt();
+    if (receipt.transactionHash.toLowerCase() !== txHash) {
+      throw new LedgerError('INVALID_RECEIPT', 'Unexpected transaction receipt.');
+    }
+    if (receipt.status === 'reverted') {
+      throw new LedgerError('DEPOSIT_REVERTED', 'The transfer reverted on Polygon.');
+    }
+    const transfers = parseEventLogs({
+      abi: erc20Abi,
+      eventName: 'Transfer',
+      logs: receipt.logs.filter((log) => !log.removed && log.address.toLowerCase() === token),
     });
+    const matched = transfers.some(
+      ({ args }) =>
+        args.to.toLowerCase() === safeAddress.toLowerCase() &&
+        args.from.toLowerCase() === receipt.from.toLowerCase() &&
+        args.value === amount
+    );
+    if (receipt.status !== 'success' || receipt.to?.toLowerCase() !== token || !matched) {
+      throw new LedgerError('INVALID_RECEIPT', 'No matching pUSD transfer to this Safe.');
+    }
+
+    // Direct pUSD transfers have one credit per hash. Both the web and agent
+    // writers use the same primary key, so concurrent inserts cannot both win.
+    const { count } = await prisma.ledgerEntry.createMany({
+      data: [
+        {
+          id: `deposit:${txHash}`,
+          safeAddress,
+          clubId,
+          userId,
+          type: 'DEPOSIT',
+          amount: amount.toString(),
+          asset: 'pUSD',
+          txHash,
+          metadata,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    if (count === 1) return { duplicate: false };
+    if (await alreadyRecorded()) return { duplicate: true };
+    throw new LedgerError('DEPOSIT_CONFLICT', 'Could not reconcile the deposit.');
   }
 
   static async getUserLedgerHistory(input: { userId: string; clubId?: string }) {

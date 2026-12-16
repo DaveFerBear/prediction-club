@@ -290,6 +290,7 @@ async function main() {
         userId: owner.id,
         amount: amountToFund.toString(),
         txHash,
+        receipt: async () => receipt,
         metadata: {
           source: 'agent-treasury-tap',
           chainId,

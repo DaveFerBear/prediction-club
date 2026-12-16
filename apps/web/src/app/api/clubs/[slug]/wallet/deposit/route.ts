@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
-import { decodeFunctionData, erc20Abi } from 'viem';
+import { encodeFunctionData, erc20Abi } from 'viem';
 import { z } from 'zod';
-import { ClubController, ClubError, LedgerController } from '@/controllers';
+import { ClubController, ClubError, LedgerController, LedgerError } from '@/controllers';
 import {
   apiError,
   apiResponse,
@@ -12,7 +12,11 @@ import {
   validationError,
 } from '@/lib/api';
 import { AuthError, requireAuth } from '@/lib/auth';
-import { POLYMARKET_CHAIN_ID, createPolymarketPublicClient, getPusdTokenAddress } from '@/lib/polymarket';
+import {
+  POLYMARKET_CHAIN_ID,
+  createPolymarketPublicClient,
+  getPusdTokenAddress,
+} from '@/lib/polymarket';
 import { prisma } from '@prediction-club/db';
 
 const txHashPattern = /^0x[a-fA-F0-9]{64}$/;
@@ -22,67 +26,35 @@ const amountPattern = /^\d+$/;
 const depositSchema = z.object({
   amount: z
     .string()
+    .max(78)
     .regex(amountPattern)
     .refine((value) => BigInt(value) > 0n, 'Amount must be greater than zero'),
   txHash: z.string().regex(txHashPattern),
 });
 
-function normalizeAddress(address: string): `0x${string}` {
-  if (!addressPattern.test(address)) {
-    throw new Error('Invalid address');
+async function readDepositReceipt(txHash: string, amount: string, safe: string) {
+  if (!addressPattern.test(safe)) {
+    throw new LedgerError('INVALID_DEPOSIT', 'Invalid club wallet address.');
   }
-  return address.toLowerCase() as `0x${string}`;
-}
-
-async function verifyDepositTransfer(input: {
-  txHash: string;
-  amount: string;
-  clubWalletAddress: string;
-}) {
-  const tokenAddress = getPusdTokenAddress();
-  if (!tokenAddress) {
-    throw new Error('pUSD token address is not configured for this chain');
-  }
-
-  const publicClient = createPolymarketPublicClient();
-  const txHash = input.txHash as `0x${string}`;
+  const client = createPolymarketPublicClient();
+  const hash = txHash as `0x${string}`;
   const [transaction, receipt] = await Promise.all([
-    publicClient.getTransaction({ hash: txHash }),
-    publicClient.getTransactionReceipt({ hash: txHash }),
+    client.getTransaction({ hash }),
+    client.getTransactionReceipt({ hash }),
   ]);
-
-  if (receipt.status !== 'success') {
-    throw new Error('Transaction was not successful');
-  }
-
-  if (!transaction.to) {
-    throw new Error('Transaction recipient is missing');
-  }
-
-  if (normalizeAddress(transaction.to) !== normalizeAddress(tokenAddress)) {
-    throw new Error('Transaction is not targeting the configured pUSD token');
-  }
-
-  const decoded = decodeFunctionData({
+  const expected = encodeFunctionData({
     abi: erc20Abi,
-    data: transaction.input,
+    functionName: 'transfer',
+    args: [safe as `0x${string}`, BigInt(amount)],
   });
-
-  if (decoded.functionName !== 'transfer') {
-    throw new Error('Transaction is not an ERC-20 transfer');
+  if (
+    transaction.hash.toLowerCase() !== hash.toLowerCase() ||
+    transaction.to?.toLowerCase() !== getPusdTokenAddress()?.toLowerCase() ||
+    transaction.input.toLowerCase() !== expected.toLowerCase()
+  ) {
+    throw new LedgerError('INVALID_DEPOSIT', 'Expected a direct pUSD transfer to this Safe.');
   }
-
-  const args = decoded.args as readonly [string, bigint];
-  const toAddress = args[0];
-  const transferredAmount = args[1];
-
-  if (normalizeAddress(toAddress) !== normalizeAddress(input.clubWalletAddress)) {
-    throw new Error('Transfer destination does not match the club wallet');
-  }
-
-  if (transferredAmount !== BigInt(input.amount)) {
-    throw new Error('Transfer amount does not match requested deposit');
-  }
+  return receipt;
 }
 
 export async function POST(request: NextRequest, { params }: { params: { slug: string } }) {
@@ -128,45 +100,23 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
       );
     }
 
-    const existing = await prisma.ledgerEntry.findFirst({
-      where: {
-        txHash: parsed.data.txHash,
-        type: 'DEPOSIT',
-      },
-      select: { id: true },
-    });
-    if (existing) {
-      return apiResponse({
-        txHash: parsed.data.txHash,
-        recorded: true,
-        duplicate: true,
-      });
-    }
-
-    await verifyDepositTransfer({
-      txHash: parsed.data.txHash,
-      amount: parsed.data.amount,
-      clubWalletAddress: wallet.polymarketSafeAddress,
-    });
-
-    await LedgerController.recordDeposit({
-      safeAddress: wallet.polymarketSafeAddress,
+    const safeAddress = wallet.polymarketSafeAddress;
+    const { txHash, amount } = parsed.data;
+    const { duplicate } = await LedgerController.recordDeposit({
+      safeAddress,
       clubId: club.id,
       userId: user.id,
-      amount: parsed.data.amount,
-      txHash: parsed.data.txHash,
-      metadata: {
-        source: 'club-wallet-deposit',
-        chainId: POLYMARKET_CHAIN_ID,
-      },
+      amount,
+      txHash,
+      receipt: () => readDepositReceipt(txHash, amount, safeAddress),
+      metadata: { source: 'club-wallet-deposit', chainId: POLYMARKET_CHAIN_ID },
     });
 
-    return apiResponse({
-      txHash: parsed.data.txHash,
-      recorded: true,
-      duplicate: false,
-    });
+    return apiResponse({ txHash, recorded: true, duplicate });
   } catch (error) {
+    if (error instanceof LedgerError) {
+      return apiError(error.code, error.message, error.code === 'DEPOSIT_CONFLICT' ? 409 : 422);
+    }
     if (error instanceof AuthError) {
       return unauthorizedError(error.message);
     }
@@ -176,7 +126,7 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
     if (error instanceof z.ZodError) {
       return validationError(error.errors[0]?.message ?? 'Invalid deposit payload');
     }
-    console.error('Error recording club deposit:', error);
+    console.error('Error recording club deposit');
     return serverError();
   }
 }

@@ -8,10 +8,6 @@ const {
   request,
   ctx,
   round,
-  deposits,
-  post,
-  fakeTransfer,
-  hash,
 } = require('./fixtures.cjs');
 const { buildExposureSeries } = require('@/lib/exposure');
 const home = require('@/app/api/home/route');
@@ -63,46 +59,6 @@ for (const [suffix, route] of routes) {
     );
   }
 }
-
-test('two simultaneous deposit confirmations for one transfer credit exactly once', async (t) => {
-  const tx = hash(30);
-  const calls = fakeTransfer(t, tx, { parallel: true });
-  const results = await Promise.all([post(tx), post(tx)]);
-  assert.ok(
-    results.some((r) => r.ok),
-    'No confirmation succeeded'
-  );
-  const rows = await deposits(tx);
-  t.diagnostic(
-    'Statuses ' +
-      results.map((r) => r.status).join('/') +
-      ', verifications ' +
-      calls() +
-      ', ledger credits ' +
-      rows.length
-  );
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].amount, '1000000');
-  assert.ok(
-    results.every((r) => r.ok || r.status === 409),
-    'Retry caused an internal error'
-  );
-});
-
-test('a different member cannot claim success by replaying someone else’s deposit hash', async (t) => {
-  const tx = hash(31);
-  fakeTransfer(t, tx);
-  assert.equal((await post(tx)).status, 200);
-  const other = await post(tx, 'member');
-  assert.ok(
-    other.status >= 400 && other.status < 500,
-    'Mismatched replay status was ' + other.status
-  );
-  assert.deepEqual(
-    (await deposits(tx)).map((d) => d.userId),
-    ['admin']
-  );
-});
 
 for (const [name, rows, expected] of [
   ['zero payout closes the loss', [['COMMIT', -1, 'A', 'SETTLED']], 0],

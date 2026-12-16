@@ -33,7 +33,7 @@ const {
 } = require('../../apps/chainworker/src/controllers/ChainWorkerDBController');
 const { createAppSessionToken } = require('@/lib/app-session');
 const { NextRequest } = require('next/server');
-const { encodeFunctionData, erc20Abi } = require('viem');
+const { encodeFunctionData, erc20Abi, encodeEventTopics, toHex } = require('viem');
 const { getPusdTokenAddress } = require('@/lib/polymarket');
 const depositRoute = require('@/app/api/clubs/[slug]/wallet/deposit/route');
 const addr = (n) => '0x' + n.toString(16).padStart(40, '0');
@@ -145,7 +145,18 @@ const deposits = (txHash) => db.ledgerEntry.findMany({ where: { type: 'DEPOSIT',
 const post = (txHash, user = 'admin', amount = '1000000') =>
   depositRoute.POST(request(user, 'POST', { txHash, amount }, '/wallet/deposit'), ctx);
 
-function fakeTransfer(t, txHash, { parallel = false, to = addr(20), amount = 1000000n } = {}) {
+function fakeTransfer(
+  t,
+  txHash,
+  {
+    parallel = false,
+    to = addr(20),
+    amount = 1000000n,
+    reverted = false,
+    noTransfer = false,
+    eventAmount = amount,
+  } = {}
+) {
   const input = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] });
   let arrivals = 0;
   const gate = Promise.withResolvers();
@@ -175,8 +186,25 @@ function fakeTransfer(t, txHash, { parallel = false, to = addr(20), amount = 100
       assert.equal(method, 'eth_getTransactionReceipt');
       result = {
         transactionHash: txHash,
-        status: '0x1',
-        logs: [],
+        status: reverted ? '0x0' : '0x1',
+        from: addr(1),
+        to: getPusdTokenAddress(),
+        logs:
+          noTransfer || reverted
+            ? []
+            : [
+                {
+                  address: getPusdTokenAddress(),
+                  topics: encodeEventTopics({
+                    abi: erc20Abi,
+                    eventName: 'Transfer',
+                    args: { from: addr(1), to },
+                  }),
+                  data: toHex(eventAmount, { size: 32 }),
+                  transactionHash: txHash,
+                  removed: false,
+                },
+              ],
         type: '0x2',
         blockNumber: '0x1',
       };
