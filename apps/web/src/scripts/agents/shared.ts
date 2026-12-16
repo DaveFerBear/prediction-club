@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { config as loadDotEnv } from 'dotenv';
-import { parseUnits } from 'viem';
+import { parsePusd } from '../../lib/stake-budget';
 import type { PrismaClient } from '@prediction-club/db';
 
 const walletAddressPattern = /^0x[a-fA-F0-9]{40}$/;
@@ -113,12 +113,8 @@ export function getPositiveIntArg(
 }
 
 export function parseUsdcToBaseUnits(amount: string, minBaseUnits = 1_000_000n) {
-  let parsed: bigint;
-  try {
-    parsed = parseUnits(amount.trim(), 6);
-  } catch {
-    throw new Error(`Invalid pUSD amount: ${amount}`);
-  }
+  const parsed = parsePusd(amount);
+  if (parsed === null) throw new Error('Expected a pUSD amount with up to six decimal places.');
 
   if (parsed < minBaseUnits) {
     throw new Error('Amount must be at least 1.00 pUSD');

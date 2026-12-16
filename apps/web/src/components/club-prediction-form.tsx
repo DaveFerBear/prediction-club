@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { parseUnits } from 'viem';
+import { formatUnits } from 'viem';
+import { stakeBudget } from '@/lib/stake-budget';
 import {
   Accordion,
   AccordionContent,
@@ -108,14 +109,12 @@ function predictionFormReducer(
   }
 }
 
-function formatPusd(value: number) {
-  if (!Number.isFinite(value)) return '0.00';
-  return value.toFixed(2);
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max);
-}
+const stakeErrors = {
+  unavailable: 'Your Safe balance is unavailable.',
+  invalid: 'Enter a pUSD amount with up to six decimal places.',
+  minimum: 'Minimum order amount is 1.00 pUSD.',
+  insufficient: 'Insufficient pUSD in the club wallet.',
+};
 
 function getEventTitle(event: MarketItem | null) {
   if (!event) return 'Event';
@@ -261,8 +260,9 @@ export function ClubPredictionForm({
   const { fetchMarketDetails } = useMarketDetails();
   const { query, setQuery, searching, error, results, runSearch } = useMarketSearch();
   const { wallet: clubWallet, isLoading: isWalletLoading } = useClubWallet(clubSlug);
-  const walletBalanceRaw = clubWallet?.pUsdBalance ?? '0';
-  const balanceDisplay = formatPusd(Number(walletBalanceRaw) / 1_000_000);
+  const budget = stakeBudget(clubWallet?.pUsdBalance ?? null, state.betAmount);
+  const balanceDisplay = budget.display;
+  const commitAmount = budget.micros?.toString();
 
   const members = club.members ?? [];
   const isAdmin = members.some((member) => member.user.id === viewerId && member.role === 'ADMIN');
@@ -409,22 +409,13 @@ export function ClubPredictionForm({
   const canSubmit =
     isAdmin &&
     clubWallet?.automationReady &&
-    Number(state.betAmount) <= Number(walletBalanceRaw) / 1_000_000 &&
+    !!commitAmount &&
     state.tag !== 'submitting' &&
     !!state.selectedMarket &&
-    !!state.selectedOutcome &&
-    !!state.betAmount.trim();
+    !!state.selectedOutcome;
   const canPickMarket = !!state.selectedEvent;
   const canPickWinner = !!state.selectedMarket;
   const canPickBet = !!state.selectedOutcome;
-  const maxBalance = Number(walletBalanceRaw) / 1_000_000;
-  const minBet = 1.0;
-  const sliderMax = maxBalance > minBet ? maxBalance : minBet;
-  const numericBet = Number(state.betAmount);
-  const sliderValue = Number.isFinite(numericBet) ? clamp(numericBet, minBet, sliderMax) : minBet;
-  const commitPercent =
-    maxBalance > 0 && Number.isFinite(sliderValue) ? (sliderValue / maxBalance) * 100 : 0;
-
   const submit = useCallback(async () => {
     dispatch({ type: 'clearMessage' });
 
@@ -443,28 +434,7 @@ export function ClubPredictionForm({
       return;
     }
 
-    if (!state.betAmount.trim()) {
-      dispatch({ type: 'submitError', message: 'Enter a bet amount.' });
-      return;
-    }
-
-    let commitAmount: string;
-    try {
-      commitAmount = parseUnits(state.betAmount.trim(), 6).toString();
-    } catch {
-      dispatch({ type: 'submitError', message: 'Bet amount must be a valid number.' });
-      return;
-    }
-
-    if (BigInt(commitAmount) <= 0n) {
-      dispatch({ type: 'submitError', message: 'Bet amount must be greater than 0.' });
-      return;
-    }
-
-    if (BigInt(commitAmount) < 1_000_000n) {
-      dispatch({ type: 'submitError', message: 'Minimum order amount is 1.00 pUSD.' });
-      return;
-    }
+    if (!commitAmount || !canSubmit) return;
 
     if (members.length === 0) {
       dispatch({ type: 'submitError', message: 'No active members found.' });
@@ -534,7 +504,8 @@ export function ClubPredictionForm({
     members,
     router,
     commentary,
-    state.betAmount,
+    commitAmount,
+    canSubmit,
     state.selectedMarket,
     state.selectedOutcome,
   ]);
@@ -840,36 +811,36 @@ export function ClubPredictionForm({
               {state.selectedOutcome && (
                 <div className="space-y-3">
                   <div className="space-y-2">
-                    <label className="text-sm font-medium">Bet amount (pUSD)</label>
+                    <label className="text-sm font-medium">Amount per member (pUSD)</label>
                     <div className="space-y-3">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                         <div className="flex-1 space-y-2">
                           <Slider
-                            min={minBet}
-                            max={sliderMax}
-                            step={0.01}
-                            value={[sliderValue]}
-                            disabled={maxBalance <= 0 || isWalletLoading}
+                            min={100}
+                            max={Math.max(100, budget.maxCents)}
+                            step={1}
+                            value={[budget.sliderCents]}
+                            disabled={budget.maxCents < 100 || isWalletLoading}
                             onValueChange={(value) => {
-                              const nextValue = value[0] ?? minBet;
                               dispatch({
                                 type: 'setBetAmount',
-                                amount: formatPusd(nextValue),
+                                amount: ((value[0] ?? 100) / 100).toFixed(2),
                               });
                             }}
                           />
                           <div className="flex items-center justify-between text-xs text-muted-foreground">
-                            <span>${minBet.toFixed(2)}</span>
+                            <span>$1.00 min</span>
                             <span>
                               {isWalletLoading
                                 ? 'Checking wallet...'
                                 : `Safe balance: ${balanceDisplay} pUSD`}
                             </span>
-                            <span>${formatPusd(sliderMax)}</span>
                           </div>
-                          {!isWalletLoading && maxBalance > 0 && (
+                          {!isWalletLoading && budget.micros !== null && (
                             <div className="text-xs text-muted-foreground">
-                              Committing {commitPercent.toFixed(1)}% of club wallet
+                              Committing {budget.percent.toFixed(1)}% of club wallet ·{' '}
+                              {formatUnits(budget.micros * BigInt(members.length), 6)} pUSD total
+                              across {members.length} {members.length === 1 ? 'member' : 'members'}
                             </div>
                           )}
                         </div>
@@ -899,8 +870,8 @@ export function ClubPredictionForm({
                   </div>
                   {!isWalletLoading && !clubWallet?.automationReady ? (
                     <p className="text-sm text-muted-foreground">Check pUSD approvals in the club treasury.</p>
-                  ) : numericBet > maxBalance ? (
-                    <p className="text-sm text-muted-foreground">Insufficient pUSD in the club wallet.</p>
+                  ) : state.betAmount.trim() && budget.error ? (
+                    <p className="text-sm text-muted-foreground">{stakeErrors[budget.error]}</p>
                   ) : null}
                   <Button type="submit" disabled={!canSubmit}>
                     {state.tag === 'submitting' ? 'Creating...' : 'Create Prediction'}

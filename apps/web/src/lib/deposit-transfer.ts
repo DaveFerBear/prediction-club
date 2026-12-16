@@ -1,5 +1,6 @@
-import { encodeFunctionData, erc20Abi, isAddress, parseUnits, type Address } from 'viem';
+import { encodeFunctionData, erc20Abi, isAddress, type Address } from 'viem';
 import { z } from 'zod';
+import { parsePusd } from './stake-budget';
 import { getPusdTokenAddress, getTargetChainHex, POLYMARKET_CHAIN_ID } from './polymarket';
 
 type Provider = {
@@ -42,9 +43,8 @@ export function prepareTransfer(amount: string, destination: string) {
   if (!isAddress(destination, { strict: false })) throw new Error('Invalid Safe address.');
   const token = getPusdTokenAddress();
   if (!token) throw new Error('pUSD is unavailable for this chain.');
-  const trimmed = amount.trim();
-  if (!/^\d+(\.\d{1,6})?$/.test(trimmed)) throw new Error('Enter a valid pUSD amount.');
-  const micros = parseUnits(trimmed, 6);
+  const micros = parsePusd(amount);
+  if (micros === null) throw new Error('Enter a valid pUSD amount.');
   if (micros <= 0n) throw new Error('Amount must be greater than zero.');
   const data = encodeFunctionData({
     abi: erc20Abi,

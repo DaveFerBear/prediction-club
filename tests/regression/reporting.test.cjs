@@ -111,3 +111,26 @@ test('only the matching stake leaves exposure on its closing date, even across t
     ]
   );
 });
+
+test('Safe display and slider floor to cents while exact orders respect the last micro', () => {
+  const { stakeBudget } = require('@/lib/stake-budget');
+  const b = stakeBudget('1369862', '1.369862');
+  assert.equal(b.display, '1.36');
+  assert.equal(b.maxCents, 136);
+  assert.equal(b.sliderCents, 136);
+  assert.equal(b.micros, 1369862n);
+  assert.equal(stakeBudget('1369862', '1.369863').micros, null);
+  assert.equal(stakeBudget('999999', '1').micros, null);
+  assert.equal(stakeBudget('1000000', '1').micros, 1000000n);
+  assert.equal(stakeBudget(null, '1').micros, null);
+});
+
+test('web and agent orders reject implicit rounding before committing funds', () => {
+  const { stakeBudget } = require('@/lib/stake-budget');
+  const { parseUsdcToBaseUnits } = require('@/scripts/agents/shared');
+  for (const amount of ['1.0000009', '1.0000001', '1e3', '-1', '0.999999', '']) {
+    assert.equal(stakeBudget('10000000', amount).micros, null);
+    assert.throws(() => parseUsdcToBaseUnits(amount));
+  }
+  assert.equal(parseUsdcToBaseUnits('1.000001'), 1000001n);
+});
