@@ -1,4 +1,4 @@
-import type { Redemption } from '../worker-state';
+import { pendingRepair, type Redemption } from '../worker-state';
 import { prisma, Prisma, type LedgerEntryType } from '@prediction-club/db';
 import {
   pendingRoundSelect,
@@ -10,47 +10,54 @@ import {
   type MarketResolution,
 } from '../types/chainworker-db';
 
+// Each phase walks a bounded snapshot of creation times. The tie-breaker survives
+// rows leaving the queue, and new arrivals cannot postpone the next sweep forever.
+function roundQueue(where: Prisma.PredictionRoundWhereInput) {
+  let cursor: { createdAt: Date; id: string; through: Date } | undefined;
+
+  return async (batchSize: number): Promise<PendingRound[]> => {
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1)
+      throw new Error('Invalid round batch size');
+    const through = cursor?.through ?? new Date();
+    const page = await prisma.predictionRound.findMany({
+      where: {
+        ...where,
+        settledAt: null,
+        createdAt: { lte: through },
+        OR: cursor
+          ? [
+              { createdAt: { gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ]
+          : undefined,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: batchSize + 1,
+      select: pendingRoundSelect,
+    });
+
+    if (page.length > batchSize) {
+      page.pop();
+      const { createdAt, id } = page[batchSize - 1];
+      cursor = { createdAt, id, through };
+    } else {
+      cursor = undefined;
+    }
+    return page;
+  };
+}
+
 export class ChainWorkerDBController {
-  static async listRoundsToResolve(batchSize: number): Promise<PendingRound[]> {
-    return prisma.predictionRound.findMany({
-      where: {
-        status: 'COMMITTED',
-        settledAt: null,
-      },
-      orderBy: { createdAt: 'asc' },
-      take: batchSize,
-      select: pendingRoundSelect,
-    });
-  }
-
-  static async listRoundsToRedeem(batchSize: number): Promise<PendingRound[]> {
-    return prisma.predictionRound.findMany({
-      where: {
-        status: 'RESOLVED',
-        settledAt: null,
-      },
-      orderBy: { createdAt: 'asc' },
-      take: batchSize,
-      select: pendingRoundSelect,
-    });
-  }
-
-  static async listRoundsToExecute(batchSize: number): Promise<PendingRound[]> {
-    return prisma.predictionRound.findMany({
-      where: {
-        status: 'PENDING',
-        settledAt: null,
-        // Legacy USDC.e intents predate the cutover. Never replay them.
-        ledgerEntries: {
-          some: { type: 'COMMIT', asset: 'pUSD' },
-          none: { type: 'COMMIT', asset: { not: 'pUSD' } },
-        },
-      },
-      orderBy: { createdAt: 'asc' },
-      take: batchSize,
-      select: pendingRoundSelect,
-    });
-  }
+  static readonly listRoundsToResolve = roundQueue({ status: 'COMMITTED' });
+  static readonly listRoundsToRedeem = roundQueue({ status: 'RESOLVED' });
+  static readonly listRoundsToExecute = roundQueue({
+    status: 'PENDING',
+    // Legacy USDC.e intents predate the cutover. Never replay them.
+    ledgerEntries: {
+      some: { type: 'COMMIT', asset: 'pUSD' },
+      none: { type: 'COMMIT', asset: { not: 'pUSD' } },
+    },
+  });
 
   static async getRoundMembers(roundId: string): Promise<RoundMember[]> {
     const members = await prisma.predictionRoundMember.findMany({
@@ -270,6 +277,26 @@ export class ChainWorkerDBController {
     });
   }
 
+  // Keep the previous ledger, P&L and settlement timestamps intact until all
+  // wallets have verified receipts and the replacement transaction can commit.
+  static async saveRepairRedemption(memberId: string, receipt: Redemption) {
+    await prisma.predictionRoundMember.update({
+      where: {
+        id: memberId,
+        predictionRound: { status: 'SETTLED' },
+        redemptionTxHash: null,
+        redeemedAt: null,
+        redeemedAmount: '0',
+      },
+      data: {
+        redemptionTxHash: receipt.redemptionTxHash,
+        redeemedAmount: receipt.payoutAmount,
+        redeemedAt: receipt.redeemedAt,
+        redemptionError: pendingRepair,
+      },
+    });
+  }
+
   static async updateMemberOrder(memberId: string, order: MemberOrder) {
     await prisma.predictionRoundMember.update({
       where: { id: memberId },
@@ -399,7 +426,14 @@ export class ChainWorkerDBController {
         }
 
         return tx.predictionRoundMember.update({
-          where: { id: member.id },
+          where: {
+            id: member.id,
+            ...(replaceExistingPayouts && {
+              redemptionError: pendingRepair,
+              redemptionTxHash: payout.redemptionTxHash,
+              redeemedAmount,
+            }),
+          },
           data: {
             payoutAmount,
             pnlAmount,
@@ -408,7 +442,7 @@ export class ChainWorkerDBController {
             redemptionError: null,
             redeemedAt:
               payout.redeemedAt ?? (BigInt(payoutAmount) > 0n ? now : (member.redeemedAt ?? now)),
-            settledAt: now,
+            settledAt: member.settledAt ?? now,
           },
         });
       });
@@ -423,12 +457,12 @@ export class ChainWorkerDBController {
       }
 
       await tx.predictionRound.update({
-        where: { id: round.id },
+        where: { id: round.id, status: 'SETTLED' },
         data: {
           status: 'SETTLED',
           outcome: resolution.outcome ?? null,
-          resolvedAt: resolution.resolvedAt ?? now,
-          settledAt: now,
+          resolvedAt: resolution.resolvedAt ?? round.resolvedAt ?? now,
+          settledAt: round.settledAt ?? now,
           redemptionError: null,
         },
       });

@@ -37,30 +37,51 @@ export type Redemption = {
   redeemedAt: Date;
 };
 
-// Checkpoint each confirmed receipt before moving to the next wallet. All new
-// redemptions use the pUSD adapters. Old settled rows never enter this path.
+// A historical round can already have legacy payouts. Only this explicit marker
+// distinguishes a verified pUSD checkpoint from an older USDC.e receipt.
+export const pendingRepair = 'Historical pUSD receipt pending reconciliation';
+type RedemptionMode = 'live' | 'historical';
+
+export function savedRedemption(member: RoundMember, mode: RedemptionMode): Redemption | null {
+  if (mode === 'live' && member.settledAt) {
+    throw new Error('Member already settled, review required');
+  }
+  if (!member.redemptionTxHash) {
+    if (
+      member.redeemedAt ||
+      BigInt(member.redeemedAmount) !== 0n ||
+      member.redemptionError === pendingRepair
+    ) {
+      throw new Error('Missing redemption receipt, review required');
+    }
+    return null;
+  }
+  if (
+    !member.redeemedAt ||
+    BigInt(member.redeemedAmount) <= 0n ||
+    (mode === 'historical') !== (member.redemptionError === pendingRepair)
+  ) {
+    throw new Error('Inconsistent saved redemption, review required');
+  }
+  return {
+    asset: 'pUSD',
+    payoutAmount: member.redeemedAmount,
+    redemptionTxHash: member.redemptionTxHash,
+    redeemedAt: member.redeemedAt,
+  };
+}
+
+// Checkpoint each confirmed receipt before moving to the next wallet.
 export async function redeemMembers(
   members: RoundMember[],
   redeem: (member: RoundMember) => Promise<Redemption | null>,
-  save: (memberId: string, redemption: Redemption) => Promise<void>
+  save: (memberId: string, redemption: Redemption) => Promise<void>,
+  mode: RedemptionMode = 'live'
 ): Promise<MemberPayout[]> {
   const payouts: MemberPayout[] = [];
   for (const member of members) {
-    let receipt: Redemption;
-    if (member.redemptionTxHash) {
-      if (!member.redeemedAt || BigInt(member.redeemedAmount) <= 0n || member.settledAt) {
-        throw new Error('Inconsistent saved redemption, review required');
-      }
-      receipt = {
-        asset: 'pUSD',
-        payoutAmount: member.redeemedAmount,
-        redemptionTxHash: member.redemptionTxHash,
-        redeemedAt: member.redeemedAt,
-      };
-    } else {
-      if (member.redeemedAt || member.settledAt || BigInt(member.redeemedAmount) !== 0n) {
-        throw new Error('Missing redemption receipt, review required');
-      }
+    let receipt = savedRedemption(member, mode);
+    if (!receipt) {
       const confirmed = await redeem(member);
       if (!confirmed || !confirmed.redemptionTxHash || BigInt(confirmed.payoutAmount) <= 0n) {
         throw new Error('No verified payout for winning position');
