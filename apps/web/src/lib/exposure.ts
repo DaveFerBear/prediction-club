@@ -1,10 +1,12 @@
 import { addDays, differenceInCalendarDays, endOfDay, format, startOfDay, subDays } from 'date-fns';
-import type { LedgerEntryType } from '@prisma/client';
 
 export type LedgerEntryLike = {
-  type: LedgerEntryType | string;
+  type: string;
   amount: string;
   createdAt: string;
+  predictionRoundId: string | null;
+  predictionRound: { status: string; settledAt: string | null } | null;
+  isCancellationReversal: boolean;
 };
 
 export type ExposurePoint = {
@@ -22,34 +24,42 @@ type ExposureState = {
   market: bigint;
 };
 
-function applyEntry(state: ExposureState, entry: LedgerEntryLike): ExposureState {
-  const amt = BigInt(entry.amount);
-  const type = entry.type;
-  let { wallet, market } = state;
-
-  switch (type) {
-    case 'DEPOSIT':
-    case 'ADJUSTMENT':
-    case 'WITHDRAW':
-      wallet += amt; // withdraw expected negative
-      break;
-    case 'COMMIT': {
-      const delta = amt < 0n ? -amt : amt; // commits stored as negative
-      wallet -= delta;
-      market += delta;
-      break;
-    }
-    case 'PAYOUT': {
-      const delta = amt < 0n ? -amt : amt;
-      market = market > delta ? market - delta : 0n;
-      wallet += delta;
-      break;
-    }
-    default:
-      wallet += amt;
+// A payout is cash received, not principal released. A losing round may have
+// no payout at all. Derive each stake's closing event independently.
+function exposureChanges(entries: LedgerEntryLike[]) {
+  const changes: Array<ExposureState & { date: Date }> = [];
+  const closed = new Map<string, Date>();
+  for (const entry of entries) {
+    const id = entry.predictionRoundId;
+    if (!id || (entry.type !== 'PAYOUT' && !entry.isCancellationReversal)) continue;
+    const date = new Date(entry.createdAt);
+    const previous = closed.get(id);
+    if (Number.isFinite(date.getTime()) && (!previous || date < previous)) closed.set(id, date);
   }
 
-  return { wallet, market };
+  for (const entry of entries) {
+    const date = new Date(entry.createdAt);
+    if (!Number.isFinite(date.getTime())) continue;
+    const amount = BigInt(entry.amount);
+    if (entry.type !== 'COMMIT') {
+      changes.push({ date, wallet: amount, market: 0n });
+      continue;
+    }
+
+    const stake = amount < 0n ? -amount : amount;
+    changes.push({ date, wallet: -stake, market: stake });
+    const round = entry.predictionRound;
+    const end = round?.settledAt
+      ? new Date(round.settledAt)
+      : entry.predictionRoundId && closed.get(entry.predictionRoundId);
+    if (end && Number.isFinite(end.getTime())) {
+      changes.push({ date: end < date ? date : end, wallet: 0n, market: -stake });
+    } else if (round?.status === 'SETTLED' || round?.status === 'CANCELLED') {
+      // Legacy closed rounds without timestamps can only be closed as of today.
+      changes.push({ date: new Date(), wallet: 0n, market: -stake });
+    }
+  }
+  return changes.sort((a, b) => a.date.getTime() - b.date.getTime());
 }
 
 function toExposurePoint(day: Date, state: ExposureState): ExposurePoint {
@@ -77,11 +87,7 @@ export function buildExposureSeries(
   allTimeStartAt?: string | Date | null
 ): ExposurePoint[] {
   if (!entries || entries.length === 0) return [];
-  const sorted = [...entries]
-    .map((entry) => ({ ...entry, date: new Date(entry.createdAt) }))
-    .filter((entry) => !Number.isNaN(entry.date.getTime()))
-    .sort((a, b) => a.date.getTime() - b.date.getTime());
-
+  const sorted = exposureChanges(entries);
   if (sorted.length === 0) return [];
 
   const today = startOfDay(new Date());
@@ -100,15 +106,10 @@ export function buildExposureSeries(
   const windowStart = window === 'all' ? allTimeStartDay : subDays(today, normalizedWindowDays - 1);
   const windowEnd = endOfDay(today);
 
-  let state: ExposureState = { wallet: 0n, market: 0n };
+  const state: ExposureState = { wallet: 0n, market: 0n };
   let entryIndex = 0;
 
-  // Build baseline from all historical entries before the trailing window.
-  while (entryIndex < sorted.length && sorted[entryIndex].date < windowStart) {
-    state = applyEntry(state, sorted[entryIndex]);
-    entryIndex += 1;
-  }
-
+  // The first point includes all changes preceding the window.
   const points: ExposurePoint[] = [];
   for (let dayOffset = 0; dayOffset < normalizedWindowDays; dayOffset += 1) {
     const day = addDays(windowStart, dayOffset);
@@ -116,7 +117,8 @@ export function buildExposureSeries(
     const effectiveDayEnd = dayEnd > windowEnd ? windowEnd : dayEnd;
 
     while (entryIndex < sorted.length && sorted[entryIndex].date <= effectiveDayEnd) {
-      state = applyEntry(state, sorted[entryIndex]);
+      state.wallet += sorted[entryIndex].wallet;
+      state.market += sorted[entryIndex].market;
       entryIndex += 1;
     }
 

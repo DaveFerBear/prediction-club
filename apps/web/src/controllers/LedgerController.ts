@@ -189,6 +189,8 @@ export class LedgerController {
       where: {
         clubId: { in: input.clubIds },
         type: 'COMMIT',
+        // A cancelled order was never filled. Its reversal is a refund, not volume.
+        predictionRound: { isNot: { status: 'CANCELLED' } },
       },
       select: { clubId: true, amount: true },
     });

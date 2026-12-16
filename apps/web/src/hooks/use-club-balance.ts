@@ -1,18 +1,11 @@
 import useSWR from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
 import { useApi } from './use-api';
-
-export type LedgerHistoryItem = {
-  id: string;
-  type: string;
-  amount: string;
-  createdAt: string;
-  asset: string;
-};
+import type { LedgerEntryLike } from '@/lib/exposure';
 
 type BalancePayload = {
   balance: string;
-  history: LedgerHistoryItem[];
+  history: LedgerEntryLike[];
 };
 
 export function useClubBalance(slug?: string) {

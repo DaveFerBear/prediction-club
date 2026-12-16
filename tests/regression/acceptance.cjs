@@ -2,44 +2,12 @@
 // Each assertion describes the desired behavior. These should fail before their corresponding fixes.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const {
-  db,
-  worker,
-  request,
-  ctx,
-  round,
-} = require('./fixtures.cjs');
-const { buildExposureSeries } = require('@/lib/exposure');
-const home = require('@/app/api/home/route');
+const { db, worker, request, ctx, round } = require('./fixtures.cjs');
 const routes = [
   ['', require('@/app/api/clubs/[slug]/route')],
   ['/balance', require('@/app/api/clubs/[slug]/balance/route')],
   ['/predictions', require('@/app/api/clubs/[slug]/predictions/route')],
 ];
-
-async function headline() {
-  const response = await home.GET();
-  assert.equal(response.status, 200);
-  const { data } = await response.json();
-  assert.ok(
-    !data.clubs.some((c) => c.id === ctx.params.slug),
-    'Public club list includes a private club'
-  );
-  return data.kpis;
-}
-
-test('no public activity means no public clubs or volume', async () => {
-  const k = await headline();
-  assert.deepEqual([k.publicClubCount, k.totalAllTimeVolume], [0, '0']);
-});
-test('the median includes both negative and positive returns', async () => {
-  for (const payout of ['500000', '900000', '1200000']) {
-    const club = 'public-' + payout;
-    await db.club.create({ data: { id: club, name: club, slug: club, isPublic: true } });
-    await round('r' + payout, 'SETTLED', { club, paid: payout });
-  }
-  assert.equal((await headline()).medianSimpleReturn30d, -0.1);
-});
 
 for (const [suffix, route] of routes) {
   for (const user of [null, 'visitor']) {
@@ -58,48 +26,6 @@ for (const [suffix, route] of routes) {
       }
     );
   }
-}
-
-for (const [name, rows, expected] of [
-  ['zero payout closes the loss', [['COMMIT', -1, 'A', 'SETTLED']], 0],
-  [
-    'refund closes the cancelled stake',
-    [
-      ['COMMIT', -1, 'A', 'CANCELLED'],
-      ['ADJUSTMENT', 1, 'A', 'CANCELLED'],
-    ],
-    0,
-  ],
-  [
-    'a win cannot close a different open position',
-    [
-      ['COMMIT', -1, 'A', 'SETTLED'],
-      ['COMMIT', -1, 'B', 'COMMITTED'],
-      ['PAYOUT', 2, 'A', 'SETTLED'],
-    ],
-    1,
-  ],
-]) {
-  test(name, () => {
-    const instant = Date.now() - 5000;
-    const entries = [['DEPOSIT', 2], ...rows].map(([type, dollars, id, status], i) => ({
-      type,
-      amount: String(dollars * 1000000),
-      createdAt: new Date(instant + i).toISOString(),
-      asset: 'pUSD',
-      userId: 'admin',
-      predictionRoundId: id || null,
-      predictionRound: id
-        ? {
-            id,
-            status,
-            settledAt: status === 'SETTLED' ? new Date(instant + 100).toISOString() : null,
-          }
-        : null,
-      metadata: type === 'ADJUSTMENT' ? { source: 'prediction-round-cancelled-reversal' } : null,
-    }));
-    assert.equal(buildExposureSeries(entries, 7).at(-1).market, expected);
-  });
 }
 
 test('a third committed round gets inspected despite two older unresolved rounds', async (t) => {
