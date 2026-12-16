@@ -22,6 +22,8 @@
     "chainworker:dev": "yarn workspace @prediction-club/chainworker dev",
     "chainworker:start": "yarn workspace @prediction-club/chainworker start",
     "chainworker:typecheck": "yarn workspace @prediction-club/chainworker typecheck",
+    "test": "yarn test:chainworker && node --test .codex/skills/db-readonly-sql/scripts/query.test.cjs && yarn test:regression",
+    "test:regression": "yarn workspace @prediction-club/shared build && bash tests/regression/run.sh",
     "test:chainworker": "yarn workspace @prediction-club/shared build && node --import tsx --test apps/chainworker/scripts/deploy.test.js apps/chainworker/src/*.test.ts apps/chainworker/src/controllers/*.test.ts apps/web/src/lib/polymarket.test.ts && cd apps/web && node --import tsx --test src/lib/order-availability.test.ts",
     "chainworker:deploy": "yarn workspace @prediction-club/chainworker deploy",
     "agent:run": "yarn workspace @prediction-club/web agent:run",
