@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react';
 import useSWR from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
 
@@ -17,6 +18,7 @@ type SessionPayload = {
 async function fetchSession(url: string): Promise<ApiResponse<SessionPayload>> {
   const response = await fetch(url, {
     credentials: 'include',
+    cache: 'no-store',
   });
   const data = (await response.json()) as ApiResponse<SessionPayload>;
   if (!response.ok) {
@@ -25,14 +27,14 @@ async function fetchSession(url: string): Promise<ApiResponse<SessionPayload>> {
   return data;
 }
 
-export function useAppSession() {
+export function useSessionQuery() {
   const { data, error, isLoading, mutate } = useSWR<ApiResponse<SessionPayload>>(
     '/api/auth/session',
     fetchSession
   );
 
-  const authenticated = data?.data?.authenticated ?? false;
-  const user = data?.data?.user ?? null;
+  const authenticated = !error && data?.data?.authenticated === true;
+  const user = authenticated ? (data?.data?.user ?? null) : null;
 
   return {
     authenticated,
@@ -43,3 +45,10 @@ export function useAppSession() {
   };
 }
 
+export const AppSessionContext = createContext<ReturnType<typeof useSessionQuery> | null>(null);
+
+export function useAppSession() {
+  const session = useContext(AppSessionContext);
+  if (!session) throw new Error('Missing app session provider');
+  return session;
+}

@@ -1,205 +1,175 @@
 'use client';
 
-import { useReducer } from 'react';
-import { parseUnits } from 'viem';
-import { utils } from 'ethers';
+import { useRef, useState } from 'react';
 import { useSWRConfig } from 'swr';
-import { useApi } from './use-api';
-import { POLYMARKET_CHAIN_ID, getTargetChainHex, getPusdTokenAddress } from '@/lib/polymarket';
+import type { ApiResponse } from '@prediction-club/shared';
+import { ApiError, useApi } from './use-api';
+import type { ClubWalletSummary } from './use-club-wallet';
+import {
+  connectWallet,
+  depositKey,
+  hashPattern,
+  lockDeposit,
+  prepareTransfer,
+  readDeposit,
+  saveDeposit,
+  switchToPolygon,
+  waitForReceipt,
+  type PendingDeposit,
+} from '@/lib/deposit-transfer';
 
 type DepositState =
   | { tag: 'idle' }
-  | { tag: 'connecting' }
-  | { tag: 'switching-chain' }
-  | { tag: 'submitting' }
-  | { tag: 'confirming' }
+  | { tag: 'connecting' | 'switching-chain' | 'submitting' | 'confirming' | 'recording' }
   | { tag: 'success'; txHash: string }
+  | { tag: 'pending'; payment: PendingDeposit; message?: string }
   | { tag: 'error'; message: string };
 
-type DepositAction =
-  | { type: 'set'; state: DepositState }
-  | { type: 'reset' };
-
-type EthereumProvider = {
-  request: (args: { method: string; params?: unknown[] | Record<string, unknown> }) => Promise<unknown>;
-};
-
-type DepositResponse = {
-  success: boolean;
-  data?: { txHash: string };
-};
-
-const initialState: DepositState = { tag: 'idle' };
-
-function depositReducer(_state: DepositState, action: DepositAction): DepositState {
-  if (action.type === 'reset') return initialState;
-  return action.state;
-}
-
-function getInjectedProvider(): EthereumProvider {
-  const provider = (window as Window & { ethereum?: EthereumProvider }).ethereum;
-  if (!provider) {
-    throw new Error('No browser wallet detected. Install MetaMask (or another injected wallet).');
-  }
-  return provider;
-}
-
-function normalizeHexAddress(value: string): `0x${string}` {
-  if (!/^0x[a-fA-F0-9]{40}$/.test(value)) {
-    throw new Error('Invalid wallet address');
-  }
-  return value.toLowerCase() as `0x${string}`;
-}
-
-async function ensureConnectedAddress(provider: EthereumProvider): Promise<`0x${string}`> {
-  const accounts = (await provider.request({ method: 'eth_requestAccounts' })) as string[] | undefined;
-  const selected = accounts?.[0];
-  if (!selected) {
-    throw new Error('No wallet account available');
-  }
-  return normalizeHexAddress(selected);
-}
-
-async function ensureChain(provider: EthereumProvider) {
-  const currentChainHex = (await provider.request({ method: 'eth_chainId' })) as string;
-  const targetChainHex = getTargetChainHex();
-  if (currentChainHex?.toLowerCase() === targetChainHex.toLowerCase()) {
-    return;
-  }
-
-  try {
-    await provider.request({
-      method: 'wallet_switchEthereumChain',
-      params: [{ chainId: targetChainHex }],
-    });
-  } catch {
-    throw new Error(`Switch wallet network to chain ${POLYMARKET_CHAIN_ID} and try again.`);
-  }
-}
-
-async function waitForReceipt(input: { provider: EthereumProvider; txHash: string }) {
-  const timeoutMs = 120_000;
-  const pollMs = 1_500;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const receipt = (await input.provider.request({
-      method: 'eth_getTransactionReceipt',
-      params: [input.txHash],
-    })) as { status?: string } | null;
-
-    if (receipt) {
-      if (receipt.status === '0x1') return;
-      throw new Error('Transaction failed onchain.');
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-
-  throw new Error('Timed out waiting for transaction confirmation.');
-}
+type Send = { amount: string; clubWalletAddress: string };
+type Command =
+  | ({ type: 'send' } & Send)
+  | { type: 'record'; hash?: string }
+  | { type: 'cancel-unsigned' };
+type DepositResponse = ApiResponse<{ txHash: string; recorded: boolean }>;
 
 export function useClubWalletDeposit(slug: string) {
-  const { fetch } = useApi();
+  const { fetch, user } = useApi();
   const { mutate } = useSWRConfig();
-  const [state, dispatch] = useReducer(depositReducer, initialState);
+  const [state, setState] = useState<DepositState>({ tag: 'idle' });
+  const inFlight = useRef(false);
+  const key = user && depositKey(user.id, slug);
+  const url = `/api/clubs/${slug}`;
 
-  const reset = () => dispatch({ type: 'reset' });
-
-  const submitDeposit = async (input: {
-    amount: string;
-    clubWalletAddress: string;
-  }) => {
-    const trimmed = input.amount.trim();
-    if (!/^\d+(\.\d{1,6})?$/.test(trimmed)) {
-      dispatch({ type: 'set', state: { tag: 'error', message: 'Enter a valid pUSD amount.' } });
-      return;
-    }
-
-    const tokenAddress = getPusdTokenAddress();
-    if (!tokenAddress) {
-      dispatch({
-        type: 'set',
-        state: {
-          tag: 'error',
-          message: 'pUSD token address is not configured for the current chain.',
-        },
-      });
-      return;
-    }
-
+  function restoreCheckpoint(message?: string) {
+    if (!key) return;
     try {
-      dispatch({ type: 'set', state: { tag: 'connecting' } });
-      const provider = getInjectedProvider();
-      const from = await ensureConnectedAddress(provider);
-
-      dispatch({ type: 'set', state: { tag: 'switching-chain' } });
-      await ensureChain(provider);
-
-      const destination = normalizeHexAddress(input.clubWalletAddress);
-      const amountBaseUnits = parseUnits(trimmed, 6);
-      if (amountBaseUnits <= 0n) {
-        throw new Error('Amount must be greater than zero.');
-      }
-
-      const transferData = new utils.Interface([
-        'function transfer(address to, uint256 amount) returns (bool)',
-      ]).encodeFunctionData('transfer', [destination, amountBaseUnits.toString()]);
-
-      dispatch({ type: 'set', state: { tag: 'submitting' } });
-      const txHash = (await provider.request({
-        method: 'eth_sendTransaction',
-        params: [
-          {
-            from,
-            to: tokenAddress,
-            data: transferData,
-            value: '0x0',
-          },
-        ],
-      })) as string;
-
-      if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
-        throw new Error('Wallet returned an invalid transaction hash.');
-      }
-
-      dispatch({ type: 'set', state: { tag: 'confirming' } });
-      await waitForReceipt({ provider, txHash });
-
-      await fetch<DepositResponse>(`/api/clubs/${slug}/wallet/deposit`, {
-        method: 'POST',
-        body: JSON.stringify({
-          amount: amountBaseUnits.toString(),
-          txHash,
-        }),
-      });
-
-      await Promise.all([
-        mutate(`/api/clubs/${slug}/wallet`),
-        mutate(`/api/clubs/${slug}`),
-        mutate('/api/user/balance'),
-      ]);
-
-      dispatch({ type: 'set', state: { tag: 'success', txHash } });
-    } catch (error) {
-      dispatch({
-        type: 'set',
-        state: {
-          tag: 'error',
-          message: error instanceof Error ? error.message : 'Failed to deposit into club wallet.',
-        },
+      const payment = readDeposit(key);
+      if (payment) setState({ tag: 'pending', payment, message });
+      else if (message) setState({ tag: 'error', message });
+      else setState({ tag: 'idle' });
+    } catch {
+      setState({
+        tag: 'error',
+        message: 'Unable to read pending transfers. Check browser storage.',
       });
     }
-  };
+  }
+
+  async function send(input: Send, storageKey: string) {
+    const { amount, ...transfer } = prepareTransfer(input.amount, input.clubWalletAddress);
+    setState({ tag: 'connecting' });
+    const { provider, from } = await connectWallet();
+    setState({ tag: 'switching-chain' });
+    await switchToPolygon(provider);
+
+    // Verify the live session and Safe after wallet interaction, bypassing stale UI data.
+    const fresh = await fetch<ApiResponse<{ wallet: ClubWalletSummary | null }>>(`${url}/wallet`, {
+      cache: 'no-store',
+    });
+    const wallet = fresh.data?.wallet;
+    if (
+      !fresh.success ||
+      !wallet ||
+      wallet.userId !== user?.id ||
+      wallet.isDisabled ||
+      wallet.provisioningStatus !== 'READY' ||
+      wallet.walletAddress?.toLowerCase() !== input.clubWalletAddress.toLowerCase()
+    ) {
+      throw new Error('Your account or Safe changed. Refresh before depositing.');
+    }
+
+    // Leave a marker if the tab closes between signing and receiving the hash.
+    if (readDeposit(storageKey)) throw new Error('A deposit is already in progress.');
+    saveDeposit(storageKey, { amount, txHash: null });
+    setState({ tag: 'submitting' });
+    let txHash;
+    try {
+      txHash = await provider.request({
+        method: 'eth_sendTransaction',
+        params: [{ from, ...transfer }],
+      });
+    } catch (error) {
+      // Only an explicit wallet rejection proves this request was not sent.
+      if (error && typeof error === 'object' && 'code' in error && error.code === 4001) {
+        saveDeposit(storageKey, null);
+      }
+      throw error;
+    }
+    if (typeof txHash !== 'string' || !hashPattern.test(txHash)) {
+      throw new Error('The wallet did not return a transaction hash.');
+    }
+    const sent = { amount, txHash };
+    saveDeposit(storageKey, sent);
+    setState({ tag: 'confirming' });
+    await waitForReceipt(provider, txHash);
+    return sent;
+  }
+
+  // A retry can only record. It never requests another signature.
+  async function record(storageKey: string, payment: PendingDeposit, recoveredHash?: string) {
+    const txHash = payment.txHash ?? recoveredHash?.trim();
+    if (!txHash || !hashPattern.test(txHash))
+      throw new Error('Enter the Polygon transaction hash.');
+    setState({ tag: 'recording' });
+    const result = await fetch<DepositResponse>(`${url}/wallet/deposit`, {
+      method: 'POST',
+      body: JSON.stringify({ amount: payment.amount, txHash }),
+    }).catch((error) => {
+      if (error instanceof ApiError && error.code === 'DEPOSIT_REVERTED' && payment.txHash) {
+        saveDeposit(storageKey, null);
+      }
+      throw error;
+    });
+    if (
+      !result.success ||
+      !result.data?.recorded ||
+      result.data.txHash.toLowerCase() !== txHash.toLowerCase()
+    ) {
+      throw new Error('The deposit could not be verified.');
+    }
+    saveDeposit(storageKey, null);
+    setState({ tag: 'success', txHash });
+    void Promise.allSettled(
+      [url, `${url}/wallet`, `${url}/balance`, '/api/user/balance'].map((k) => mutate(k))
+    );
+  }
+
+  async function run(command: Command) {
+    if (!user || !key || inFlight.current) return;
+    inFlight.current = true;
+    try {
+      await lockDeposit(key, async () => {
+        const saved = readDeposit(key);
+        switch (command.type) {
+          case 'send':
+            if (saved) return setState({ tag: 'pending', payment: saved });
+            return record(key, await send(command, key));
+          case 'record':
+            if (!saved) throw new Error('No pending transfer. Refresh your club balance.');
+            return record(key, saved, command.hash);
+          case 'cancel-unsigned':
+            if (saved?.txHash) throw new Error('A transaction has already been sent.');
+            saveDeposit(key, null);
+            setState({ tag: 'idle' });
+        }
+      });
+    } catch (error) {
+      restoreCheckpoint(error instanceof Error ? error.message : 'Unable to process deposit.');
+    } finally {
+      inFlight.current = false;
+    }
+  }
 
   return {
     state,
-    isBusy:
-      state.tag === 'connecting' ||
-      state.tag === 'switching-chain' ||
-      state.tag === 'submitting' ||
-      state.tag === 'confirming',
-    reset,
-    submitDeposit,
+    isBusy: ['connecting', 'switching-chain', 'submitting', 'confirming', 'recording'].includes(
+      state.tag
+    ),
+    restore: () => {
+      if (!inFlight.current) restoreCheckpoint();
+    },
+    submitDeposit: (input: Send) => run({ type: 'send', ...input }),
+    retryDeposit: (hash?: string) => run({ type: 'record', hash }),
+    cancelUnsigned: () => run({ type: 'cancel-unsigned' }),
   };
 }

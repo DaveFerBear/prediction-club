@@ -43,6 +43,7 @@ export async function clubWalletSummary(wallet: Wallet) {
       : null;
   return {
     id: wallet.id,
+    userId: wallet.userId,
     turnkeyWalletAddress: wallet.turnkeyWalletAddress,
     walletAddress: safe,
     isDisabled: wallet.isDisabled,

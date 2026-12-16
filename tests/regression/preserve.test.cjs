@@ -198,31 +198,49 @@ test('a settled loss records the exact negative P&L without a payout row', async
   assert.equal((await entries(r.id, 'PAYOUT')).length, 0);
 });
 
-// Exercise the hook callback without the root providers. This does not simulate DOM updates.
-async function attemptDeposit(t, rejectSwitch) {
+// Exercise real hook callbacks and remount to simulate losing all in-memory state.
+function mountDeposit(userId = 'admin') {
   const React = require('react');
   const { renderToString } = require('react-dom/server');
+  const { AppSessionContext } = require('@/hooks/use-app-session');
   const { useClubWalletDeposit } = require('@/hooks/use-club-wallet-deposit');
-  let submit;
+  let hook;
   function Consumer() {
-    submit = useClubWalletDeposit(ctx.params.slug).submitDeposit;
+    hook = useClubWalletDeposit(ctx.params.slug);
     return null;
   }
-  renderToString(React.createElement(Consumer));
+  const value = { authenticated: true, user: { id: userId } };
+  renderToString(
+    React.createElement(AppSessionContext.Provider, { value }, React.createElement(Consumer))
+  );
+  return hook;
+}
+
+async function attemptDeposit(t, { rejectSwitch, wallet, failAt } = {}) {
   const calls = [],
     posts = [];
   const txHash = hash(22);
+  const saved = new Map();
+  let chainId = '0x1';
+  const deposit = mountDeposit();
   global.window = {
+    localStorage: {
+      getItem: (k) => saved.get(k) ?? null,
+      setItem: (k, v) => saved.set(k, v),
+      removeItem: (k) => saved.delete(k),
+    },
     ethereum: {
       request: async ({ method, params }) => {
         calls.push({ method, params });
+        if (method === failAt) throw Error('Timed out');
         switch (method) {
           case 'eth_requestAccounts':
             return [addr(1)];
           case 'eth_chainId':
-            return '0x1';
+            return chainId;
           case 'wallet_switchEthereumChain':
             if (rejectSwitch) throw Error('rejected');
+            chainId = params[0].chainId;
             return null;
           case 'eth_sendTransaction':
             return txHash;
@@ -237,31 +255,58 @@ async function attemptDeposit(t, rejectSwitch) {
   t.after(() => {
     delete global.window;
   });
+  const preflights = [];
   t.mock.method(global, 'fetch', async (url, init) => {
+    if (url.endsWith('/wallet')) {
+      preflights.push([url, init.cache]);
+      return Response.json({
+        success: true,
+        data: {
+          wallet: {
+            userId: 'admin',
+            walletAddress: addr(20),
+            provisioningStatus: 'READY',
+            isDisabled: false,
+            ...wallet,
+          },
+        },
+      });
+    }
     posts.push({
       url,
       method: init.method,
       credentials: init.credentials,
       body: JSON.parse(init.body),
     });
-    return Response.json({ success: true, data: { txHash } });
+    if (failAt === 'POST' && posts.length === 1) throw Error('Lost response');
+    if (failAt === 'reverted')
+      return Response.json(
+        { success: false, error: { code: 'DEPOSIT_REVERTED' } },
+        { status: 422 }
+      );
+    return Response.json({ success: true, data: { txHash, recorded: true } });
   });
-  await submit({ amount: '1.234567', clubWalletAddress: addr(20) });
+  const input = { amount: '1.234567', clubWalletAddress: addr(20) };
+  const first = deposit.submitDeposit(input);
+  deposit.restore();
+  await Promise.all([first, deposit.submitDeposit(input)]);
   assert.deepEqual(calls[2], {
     method: 'wallet_switchEthereumChain',
     params: [{ chainId: '0x89' }],
   });
-  return { calls, posts, txHash };
+  if (!rejectSwitch)
+    assert.deepEqual(preflights, [['/api/clubs/private-fixture/wallet', 'no-store']]);
+  return { calls, posts, txHash, saved, input };
 }
 
 test('a rejected Polygon switch stops before sending or recording a transfer', async (t) => {
-  const { calls, posts } = await attemptDeposit(t, true);
+  const { calls, posts } = await attemptDeposit(t, { rejectSwitch: true });
   assert.equal(calls.length, 3);
   assert.equal(posts.length, 0);
 });
 
 test('the hook requests one correctly encoded transfer, waits for a receipt and posts exact micros', async (t) => {
-  const { calls, posts, txHash } = await attemptDeposit(t, false);
+  const { calls, posts, txHash } = await attemptDeposit(t);
   const { decodeFunctionData, erc20Abi } = require('viem');
   const { POLYMARKET_CONTRACTS } = require('@prediction-club/shared/polymarket-contracts');
   assert.deepEqual(
@@ -270,11 +315,12 @@ test('the hook requests one correctly encoded transfer, waits for a receipt and 
       'eth_requestAccounts',
       'eth_chainId',
       'wallet_switchEthereumChain',
+      'eth_chainId',
       'eth_sendTransaction',
       'eth_getTransactionReceipt',
     ]
   );
-  const [tx] = calls[3].params;
+  const [tx] = calls[4].params;
   assert.equal(tx.to, POLYMARKET_CONTRACTS.pUsd);
   assert.equal(tx.from, addr(1));
   assert.equal(tx.value, '0x0');
@@ -282,7 +328,7 @@ test('the hook requests one correctly encoded transfer, waits for a receipt and 
   assert.equal(transfer.functionName, 'transfer');
   assert.equal(transfer.args[0].toLowerCase(), addr(20));
   assert.equal(transfer.args[1], 1234567n);
-  assert.deepEqual(calls[4].params, [txHash]);
+  assert.deepEqual(calls[5].params, [txHash]);
   assert.deepEqual(posts, [
     {
       url: '/api/clubs/private-fixture/wallet/deposit',
@@ -291,4 +337,74 @@ test('the hook requests one correctly encoded transfer, waits for a receipt and 
       body: { amount: '1234567', txHash },
     },
   ]);
+});
+
+for (const wallet of [{ userId: 'member' }, { walletAddress: addr(21) }, { isDisabled: true }]) {
+  test(
+    'preflight stops a stale or disabled Safe before broadcast ' + JSON.stringify(wallet),
+    async (t) => {
+      const { calls, posts, saved } = await attemptDeposit(t, { wallet });
+      assert.ok(!calls.some((c) => c.method === 'eth_sendTransaction'));
+      assert.equal(posts.length, 0);
+      assert.equal(saved.size, 0);
+    }
+  );
+}
+
+for (const failAt of ['eth_sendTransaction', 'eth_getTransactionReceipt', 'POST']) {
+  test('interruption at ' + failAt + ' only retries recording after a remount', async (t) => {
+    const { posts, calls, saved, txHash, input } = await attemptDeposit(t, { failAt });
+    assert.equal(saved.size, 1);
+    const stored = JSON.parse([...saved.values()][0]);
+    assert.deepEqual(stored, {
+      amount: '1234567',
+      txHash: failAt === 'eth_sendTransaction' ? null : txHash,
+    });
+    const count = posts.length;
+    await mountDeposit('member').retryDeposit(txHash);
+    assert.equal(posts.length, count);
+    const recovery = mountDeposit();
+    await recovery.submitDeposit(input);
+    await recovery.retryDeposit(failAt === 'eth_sendTransaction' ? txHash : undefined);
+    assert.equal(calls.filter((c) => c.method === 'eth_sendTransaction').length, 1);
+    assert.equal(posts.length, count + 1);
+    assert.deepEqual(posts.at(-1).body, { amount: '1234567', txHash });
+    assert.equal(saved.size, 0);
+    await recovery.retryDeposit(txHash);
+    assert.equal(posts.length, count + 1);
+    assert.equal(calls.filter((c) => c.method === 'eth_sendTransaction').length, 1);
+  });
+}
+test('an explicitly reverted transfer clears the pending hash', async (t) => {
+  const { posts, saved } = await attemptDeposit(t, { failAt: 'reverted' });
+  assert.equal(posts.length, 1);
+  assert.equal(saved.size, 0);
+});
+
+test('a late wallet response for a previous member cannot supply the next member’s Safe', () => {
+  const React = require('react');
+  const { renderToString } = require('react-dom/server');
+  const { SWRConfig } = require('swr');
+  const { AppSessionContext } = require('@/hooks/use-app-session');
+  const { useClubWallet } = require('@/hooks/use-club-wallet');
+  const wallet = { userId: 'admin', walletAddress: addr(20) };
+  const fallback = { ['/api/clubs/private-fixture/wallet']: { success: true, data: { wallet } } };
+  function read(id) {
+    let result;
+    function Consumer() {
+      result = useClubWallet(ctx.params.slug).wallet;
+      return null;
+    }
+    const value = { authenticated: true, user: { id } };
+    renderToString(
+      React.createElement(
+        AppSessionContext.Provider,
+        { value },
+        React.createElement(SWRConfig, { value: { fallback } }, React.createElement(Consumer))
+      )
+    );
+    return result;
+  }
+  assert.deepEqual(read('admin'), wallet);
+  assert.equal(read('member'), null);
 });

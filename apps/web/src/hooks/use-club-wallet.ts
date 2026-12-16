@@ -2,11 +2,12 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 import { useSWRConfig } from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
-import { useApi } from './use-api';
+import { ApiError, useApi } from './use-api';
 
 type ClubWalletPayload = {
   wallet: {
     id: string;
+    userId: string;
     walletAddress: string | null;
     turnkeyWalletAddress: string;
     turnkeyWalletAccountId: string;
@@ -21,19 +22,17 @@ type ClubWalletPayload = {
   } | null;
 };
 
+type Approval = { walletId: string; roundId: string };
+
 export type ClubWalletSummary = NonNullable<ClubWalletPayload['wallet']>;
 
 const clubWalletKey = (slug: string) => `/api/clubs/${slug}/wallet`;
 
 export function useClubWallet(slug?: string) {
-  const { fetch, isAuthenticated } = useApi();
+  const { fetch, isAuthenticated, user } = useApi();
   const { mutate } = useSWRConfig();
 
   const key = slug && isAuthenticated ? clubWalletKey(slug) : null;
-
-  const query = useSWR<ApiResponse<ClubWalletPayload>>(key, (url: string) =>
-    fetch<ApiResponse<ClubWalletPayload>>(url)
-  );
 
   const initMutation = useSWRMutation<ApiResponse<ClubWalletPayload>, Error, string | null, void>(
     slug ? `/api/clubs/${slug}/wallet/init` : null,
@@ -55,8 +54,6 @@ export function useClubWallet(slug?: string) {
     await mutate(clubWalletKey(slug));
   };
 
-  const wallet = query.data?.data?.wallet ?? null;
-  type Approval = { walletId: string; roundId: string };
   const redemption = useSWRMutation<ApiResponse<Approval>, Error, string | null, Approval>(
     key ? `${key}/approve-redemption` : null,
     (url: string | null, { arg }: { arg: Approval }) => {
@@ -67,6 +64,24 @@ export function useClubWallet(slug?: string) {
       });
     }
   );
+  const approval = redemption.data?.data;
+  const sameApproval = (wallet?: ClubWalletSummary | null) =>
+    Boolean(
+      approval &&
+      wallet?.redemptionApproval &&
+      wallet.redemptionApproval !== 'unavailable' &&
+      approval.walletId === wallet.id &&
+      approval.roundId === wallet.redemptionApproval.roundId
+    );
+  const query = useSWR<ApiResponse<ClubWalletPayload>>(
+    key,
+    (url: string) => fetch<ApiResponse<ClubWalletPayload>>(url),
+    { refreshInterval: (data) => (sameApproval(data?.data?.wallet) ? 15_000 : 0) }
+  );
+  const result = query.data?.data?.wallet;
+  const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
+  const wallet = result && result.userId === user?.id && !denied ? result : null;
+
   const approveRedemption = async () => {
     const pending = wallet?.redemptionApproval;
     if (!key || !wallet || !pending || pending === 'unavailable') return;
@@ -88,7 +103,7 @@ export function useClubWallet(slug?: string) {
       approve: approveRedemption,
       isApproving: redemption.isMutating,
       error: redemption.error,
-      approved: Boolean(wallet && redemption.data?.data?.walletId === wallet.id),
+      approved: sameApproval(wallet),
     },
     isLoading: query.isLoading,
     error: query.error,
