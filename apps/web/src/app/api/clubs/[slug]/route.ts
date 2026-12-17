@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { ClubController, ClubError, LedgerController } from '@/controllers';
+import { ApplicationController, ClubController, ClubError, LedgerController } from '@/controllers';
 import {
   apiResponse,
   apiError,
@@ -15,7 +15,7 @@ import { loadClubPerformance } from '@/lib/club-performance';
 
 const updateClubSchema = z.object({
   name: z.string().min(1).max(100),
-  description: z.string().max(500).optional(),
+  description: z.string().max(500).nullish(),
   isPublic: z.boolean(),
 });
 
@@ -27,12 +27,13 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
   try {
     const viewer = await getCurrentUser(request);
     const club = await ClubController.getForViewer(params.slug, viewer?.id ?? null);
-    const [activeCommittedVolume, byClub] = await Promise.all([
+    const [activeCommittedVolume, byClub, viewerApplicationStatus] = await Promise.all([
       LedgerController.getClubActiveCommitVolume({ clubId: club.id }),
       loadClubPerformance([club.id]),
+      viewer ? ApplicationController.viewerStatus(params.slug, viewer.id) : null,
     ]);
     const performance = byClub.get(club.id);
-    return apiResponse({ ...club, activeCommittedVolume, performance });
+    return apiResponse({ ...club, activeCommittedVolume, performance, viewerApplicationStatus });
   } catch (error) {
     if (error instanceof ClubError && error.code === 'NOT_FOUND') {
       return notFoundError('Club');

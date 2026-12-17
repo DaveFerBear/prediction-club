@@ -1,4 +1,5 @@
-import { prisma } from '@prediction-club/db';
+import { randomUUID } from 'node:crypto';
+import { prisma, Prisma } from '@prediction-club/db';
 import { ClubController } from './ClubController';
 
 export interface ApplyInput {
@@ -7,10 +8,11 @@ export interface ApplyInput {
   message?: string;
 }
 
-export interface ApproveInput {
+export interface ReviewInput {
   clubSlug: string;
   applicationId: string;
   adminUserId: string;
+  decision: 'approve' | 'decline';
 }
 
 export interface ListApplicationsInput {
@@ -70,134 +72,90 @@ export class ApplicationController {
     };
   }
 
-  /**
-   * Apply to join a club
-   */
-  static async apply(input: ApplyInput) {
-    const { clubSlug, userId, message } = input;
+  static async viewerStatus(slug: string, userId: string) {
+    const row = await prisma.application.findFirst({
+      where: { userId, club: { slug } },
+      select: { status: true },
+    });
+    return row?.status ?? null;
+  }
 
-    // Check if club exists
+  static async apply({ clubSlug, userId, message }: ApplyInput) {
     const club = await prisma.club.findUnique({
       where: { slug: clubSlug },
+      select: { id: true, members: { where: { userId }, select: { userId: true } } },
     });
-
-    if (!club) {
-      throw new ApplicationError('CLUB_NOT_FOUND', 'Club not found');
-    }
-
-    // Check if already a member
-    const existingMember = await prisma.clubMember.findUnique({
-      where: {
-        clubId_userId: {
-          clubId: club.id,
-          userId,
-        },
-      },
-    });
-
-    if (existingMember) {
+    if (!club) throw new ApplicationError('CLUB_NOT_FOUND', 'Club not found');
+    if (club.members.length) {
       throw new ApplicationError('ALREADY_MEMBER', 'You are already a member of this club');
     }
 
-    // Check if application already exists
-    const existingApplication = await prisma.application.findUnique({
-      where: {
-        clubId_userId: {
-          clubId: club.id,
-          userId,
+    const key = { clubId: club.id, userId };
+    const pending = new ApplicationError('APPLICATION_PENDING', 'Your request is already pending.');
+    const prior = await prisma.application.findUnique({
+      where: { clubId_userId: key },
+      select: { id: true, status: true },
+    });
+    if (prior) {
+      if (prior.status !== 'REJECTED') throw pending;
+      // A stale review link must never decide a new request.
+      const [reopened] = await prisma.application.updateManyAndReturn({
+        where: { id: prior.id, status: 'REJECTED' },
+        data: {
+          id: randomUUID(),
+          status: 'PENDING',
+          message: message ?? null,
+          createdAt: new Date(),
         },
-      },
-    });
-
-    if (existingApplication) {
-      if (existingApplication.status === 'PENDING') {
-        throw new ApplicationError('APPLICATION_PENDING', 'You already have a pending application');
-      }
-      if (existingApplication.status === 'REJECTED') {
-        // Update existing rejected application
-        const application = await prisma.application.update({
-          where: { id: existingApplication.id },
-          data: {
-            status: 'PENDING',
-            message,
-          },
-        });
-        return application;
-      }
+      });
+      if (!reopened) throw pending;
+      return reopened;
     }
-
-    // Create application
-    const application = await prisma.application.create({
-      data: {
-        clubId: club.id,
-        userId,
-        message,
-        status: 'PENDING',
-      },
-    });
-
-    return application;
+    try {
+      return await prisma.application.create({ data: { ...key, message } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
+        throw pending;
+      throw error;
+    }
   }
 
-  /**
-   * Approve an application
-   */
-  static async approve(input: ApproveInput) {
-    const { clubSlug, applicationId, adminUserId } = input;
-
-    // Get club first
-    const club = await prisma.club.findUnique({
-      where: { slug: clubSlug },
-    });
-
-    if (!club) {
-      throw new ApplicationError('CLUB_NOT_FOUND', 'Club not found');
+  static async review({ clubSlug, applicationId, adminUserId, decision }: ReviewInput) {
+    const clubId = await ClubController.getVisibleClubId(clubSlug, adminUserId);
+    if (!(await ClubController.isAdmin(clubId, adminUserId))) {
+      throw new ApplicationError('FORBIDDEN', 'Only club admins can review applications');
     }
 
-    // Check if current user is admin of the club
-    const isAdmin = await ClubController.isAdmin(club.id, adminUserId);
-
-    if (!isAdmin) {
-      throw new ApplicationError('FORBIDDEN', 'Only club admins can approve applications');
-    }
-
-    // Get the application
-    const application = await prisma.application.findUnique({
-      where: { id: applicationId },
-      include: { user: true },
-    });
-
-    if (!application) {
-      throw new ApplicationError('APPLICATION_NOT_FOUND', 'Application not found');
-    }
-
-    if (application.clubId !== club.id) {
-      throw new ApplicationError('APPLICATION_NOT_FOUND', 'Application not found');
-    }
-
-    if (application.status !== 'PENDING') {
-      throw new ApplicationError('INVALID_STATUS', 'Application is not pending');
-    }
-
-    const result = await prisma.$transaction(async (tx) => {
-      const updatedApplication = await tx.application.update({
-        where: { id: applicationId },
-        data: { status: 'APPROVED' },
+    try {
+      return await prisma.$transaction(async (tx) => {
+        // Only one reviewer can transition this pending request. A failed
+        // membership insert must also undo approval.
+        const key = { id: applicationId, clubId };
+        const [application] = await tx.application.updateManyAndReturn({
+          where: {
+            ...key,
+            status: 'PENDING',
+            club: { members: { some: { userId: adminUserId, role: 'ADMIN', status: 'ACTIVE' } } },
+          },
+          data: { status: decision === 'approve' ? 'APPROVED' : 'REJECTED' },
+        });
+        if (!application) {
+          const existing = await tx.application.findUnique({ where: key, select: { id: true } });
+          if (!existing)
+            throw new ApplicationError('APPLICATION_NOT_FOUND', 'Application not found');
+          throw new ApplicationError('INVALID_STATUS', 'This request has already been reviewed.');
+        }
+        if (decision === 'decline') return { application, membership: null };
+        const membership = await tx.clubMember.create({
+          data: { clubId, userId: application.userId, role: 'MEMBER', status: 'ACTIVE' },
+        });
+        return { application, membership };
       });
-
-      const membership = await tx.clubMember.create({
-        data: {
-          clubId: club.id,
-          userId: application.userId,
-          role: 'MEMBER',
-          status: 'ACTIVE',
-        },
-      });
-
-      return { updatedApplication, membership };
-    });
-
-    return { application: result.updatedApplication, membership: result.membership };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
+        throw new ApplicationError('INVALID_STATUS', 'The applicant is already a member.');
+      throw error;
+    }
   }
 }
 
