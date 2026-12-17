@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
+import { refreshClubBalances } from '@/lib/refresh-club-balances';
 import { ApiError, useApi } from './use-api';
 import type { ClubWalletSummary } from './use-club-wallet';
 import {
@@ -129,9 +130,7 @@ export function useClubWalletDeposit(slug: string) {
     }
     saveDeposit(storageKey, null);
     setState({ tag: 'success', txHash });
-    void Promise.allSettled(
-      [url, `${url}/wallet`, `${url}/balance`, '/api/user/balance'].map((k) => mutate(k))
-    );
+    void refreshClubBalances(mutate, slug);
   }
 
   async function run(command: Command) {

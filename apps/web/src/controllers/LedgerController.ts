@@ -1,4 +1,5 @@
 import { prisma } from '@prediction-club/db';
+import { activeRoundWhere } from '@/lib/round-status';
 import { erc20Abi, parseEventLogs, type TransactionReceipt } from 'viem';
 import { getPusdTokenAddress } from '@/lib/polymarket';
 import type { Prisma } from '@prediction-club/db';
@@ -99,66 +100,46 @@ export class LedgerController {
   }
 
   static async getClubActiveCommitVolume(input: { clubId: string }) {
-    const entries = await prisma.ledgerEntry.findMany({
-      where: {
-        clubId: input.clubId,
-        type: 'COMMIT',
-        predictionRound: {
-          status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
-        },
-      },
-      select: { amount: true },
-    });
-    const total = entries.reduce((sum, entry) => {
-      const value = BigInt(entry.amount);
-      return sum + (value < 0n ? -value : value);
-    }, 0n);
-    return total.toString();
+    const totals = await this.getClubsActiveCommitVolume({ clubIds: [input.clubId] });
+    return totals.get(input.clubId) ?? '0';
   }
 
-  static async getClubsActiveCommitVolume(input: { clubIds: string[] }) {
-    if (input.clubIds.length === 0) return new Map<string, string>();
+  static getClubsActiveCommitVolume(input: { clubIds: string[] }) {
+    return this.commitVolume(input.clubIds, { is: activeRoundWhere });
+  }
+
+  static getClubsAllTimeCommitVolume(input: { clubIds: string[] }) {
+    return this.commitVolume(input.clubIds, { isNot: { status: 'CANCELLED' } });
+  }
+
+  // A partial execution keeps the original commitments and reverses only
+  // unfilled stakes. Never net unrelated adjustments against trading volume.
+  private static async commitVolume(
+    clubIds: string[],
+    predictionRound: Prisma.LedgerEntryWhereInput['predictionRound']
+  ) {
+    if (!clubIds.length) return new Map<string, string>();
     const entries = await prisma.ledgerEntry.findMany({
       where: {
-        clubId: { in: input.clubIds },
-        type: 'COMMIT',
-        predictionRound: {
-          status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
-        },
+        clubId: { in: clubIds },
+        predictionRound,
+        OR: [
+          { type: 'COMMIT' },
+          {
+            type: 'ADJUSTMENT',
+            metadata: { path: ['source'], equals: 'prediction-round-cancelled-reversal' },
+          },
+        ],
       },
-      select: { clubId: true, amount: true },
+      select: { clubId: true, type: true, amount: true },
     });
     const totals = new Map<string, bigint>();
     for (const entry of entries) {
       const value = BigInt(entry.amount);
-      const next = (totals.get(entry.clubId) ?? 0n) + (value < 0n ? -value : value);
-      totals.set(entry.clubId, next);
+      const delta = entry.type === 'ADJUSTMENT' ? -value : value < 0n ? -value : value;
+      totals.set(entry.clubId, (totals.get(entry.clubId) ?? 0n) + delta);
     }
-    return new Map<string, string>(
-      Array.from(totals.entries()).map(([clubId, total]) => [clubId, total.toString()])
-    );
-  }
-
-  static async getClubsAllTimeCommitVolume(input: { clubIds: string[] }) {
-    if (input.clubIds.length === 0) return new Map<string, string>();
-    const entries = await prisma.ledgerEntry.findMany({
-      where: {
-        clubId: { in: input.clubIds },
-        type: 'COMMIT',
-        // A cancelled order was never filled. Its reversal is a refund, not volume.
-        predictionRound: { isNot: { status: 'CANCELLED' } },
-      },
-      select: { clubId: true, amount: true },
-    });
-    const totals = new Map<string, bigint>();
-    for (const entry of entries) {
-      const value = BigInt(entry.amount);
-      const next = (totals.get(entry.clubId) ?? 0n) + (value < 0n ? -value : value);
-      totals.set(entry.clubId, next);
-    }
-    return new Map<string, string>(
-      Array.from(totals.entries()).map(([clubId, total]) => [clubId, total.toString()])
-    );
+    return new Map(Array.from(totals, ([id, amount]) => [id, amount.toString()]));
   }
 }
 

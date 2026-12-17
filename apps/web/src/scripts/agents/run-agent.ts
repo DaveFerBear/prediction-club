@@ -1,3 +1,4 @@
+import { activeRoundWhere } from '../../lib/round-status';
 import { z } from 'zod';
 import { isCtfMarket } from '../../controllers/GammaController';
 import {
@@ -885,7 +886,7 @@ async function main() {
     prisma.predictionRound.findMany({
       where: {
         clubId: club.id,
-        status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
+        ...activeRoundWhere,
       },
       select: { conditionId: true },
     }),

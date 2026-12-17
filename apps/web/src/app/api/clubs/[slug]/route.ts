@@ -1,6 +1,5 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@prediction-club/db';
 import { ClubController, ClubError, LedgerController } from '@/controllers';
 import {
   apiResponse,
@@ -12,8 +11,7 @@ import {
   serverError,
 } from '@/lib/api';
 import { requireAuth, getCurrentUser, AuthError } from '@/lib/auth';
-import { computeClubPerformanceFromRounds, type RoundMemberLike, type OpenRoundMemberLike } from '@/lib/performance';
-import { fetchMidpointPrices } from '@/lib/polymarket-prices';
+import { loadClubPerformance } from '@/lib/club-performance';
 
 const updateClubSchema = z.object({
   name: z.string().min(1).max(100),
@@ -29,63 +27,11 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
   try {
     const viewer = await getCurrentUser(request);
     const club = await ClubController.getForViewer(params.slug, viewer?.id ?? null);
-    const activeCommittedVolume = await LedgerController.getClubActiveCommitVolume({
-      clubId: club.id,
-    });
-
-    const [roundMembers, openRoundMembers] = await Promise.all([
-      prisma.predictionRoundMember.findMany({
-        where: { predictionRound: { clubId: club.id, status: 'SETTLED' } },
-        select: {
-          commitAmount: true,
-          payoutAmount: true,
-          pnlAmount: true,
-          predictionRound: { select: { clubId: true, createdAt: true, status: true } },
-        },
-      }),
-      prisma.predictionRoundMember.findMany({
-        where: {
-          predictionRound: {
-            clubId: club.id,
-            status: { in: ['COMMITTED', 'RESOLVED'] },
-          },
-        },
-        select: {
-          commitAmount: true,
-          orderPrice: true,
-          predictionRound: {
-            select: {
-              clubId: true,
-              createdAt: true,
-              status: true,
-              targetTokenId: true,
-              outcome: true,
-              targetOutcome: true,
-            },
-          },
-        },
-      }),
+    const [activeCommittedVolume, byClub] = await Promise.all([
+      LedgerController.getClubActiveCommitVolume({ clubId: club.id }),
+      loadClubPerformance([club.id]),
     ]);
-
-    const tokenIds = [
-      ...new Set(
-        openRoundMembers
-          .filter((m) => m.predictionRound.status === 'COMMITTED')
-          .map((m) => m.predictionRound.targetTokenId)
-      ),
-    ];
-    const prices = await fetchMidpointPrices(tokenIds);
-
-    const performance = computeClubPerformanceFromRounds(
-      roundMembers as unknown as RoundMemberLike[],
-      30,
-      undefined,
-      {
-        members: openRoundMembers as unknown as OpenRoundMemberLike[],
-        prices,
-      }
-    );
-
+    const performance = byClub.get(club.id);
     return apiResponse({ ...club, activeCommittedVolume, performance });
   } catch (error) {
     if (error instanceof ClubError && error.code === 'NOT_FOUND') {

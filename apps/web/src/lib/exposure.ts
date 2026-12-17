@@ -28,36 +28,38 @@ type ExposureState = {
 // no payout at all. Derive each stake's closing event independently.
 function exposureChanges(entries: LedgerEntryLike[]) {
   const changes: Array<ExposureState & { date: Date }> = [];
-  const closed = new Map<string, Date>();
-  for (const entry of entries) {
-    const id = entry.predictionRoundId;
-    if (!id || (entry.type !== 'PAYOUT' && !entry.isCancellationReversal)) continue;
-    const date = new Date(entry.createdAt);
-    const previous = closed.get(id);
-    if (Number.isFinite(date.getTime()) && (!previous || date < previous)) closed.set(id, date);
-  }
-
+  const rounds = new Map<string, { remaining: bigint; close: Date | null }>();
   for (const entry of entries) {
     const date = new Date(entry.createdAt);
     if (!Number.isFinite(date.getTime())) continue;
     const amount = BigInt(entry.amount);
-    if (entry.type !== 'COMMIT') {
-      changes.push({ date, wallet: amount, market: 0n });
-      continue;
-    }
-
+    const id = entry.predictionRoundId;
+    const commit = entry.type === 'COMMIT';
     const stake = amount < 0n ? -amount : amount;
-    changes.push({ date, wallet: -stake, market: stake });
-    const round = entry.predictionRound;
-    const end = round?.settledAt
-      ? new Date(round.settledAt)
-      : entry.predictionRoundId && closed.get(entry.predictionRoundId);
-    if (end && Number.isFinite(end.getTime())) {
-      changes.push({ date: end < date ? date : end, wallet: 0n, market: -stake });
-    } else if (round?.status === 'SETTLED' || round?.status === 'CANCELLED') {
+    const market = commit ? stake : id && entry.isCancellationReversal ? -amount : 0n;
+    changes.push({ date, wallet: commit ? -stake : amount, market });
+
+    if (!id) continue;
+    const round = rounds.get(id) ?? { remaining: 0n, close: null };
+    round.remaining += market;
+    const settlement = entry.predictionRound?.settledAt;
+    if (settlement) {
+      round.close = new Date(settlement);
+    } else if (entry.type === 'PAYOUT' && (!round.close || date < round.close)) {
+      round.close = date;
+    } else if (
+      !round.close &&
+      (entry.predictionRound?.status === 'SETTLED' || entry.predictionRound?.status === 'CANCELLED')
+    ) {
       // Legacy closed rounds without timestamps can only be closed as of today.
-      changes.push({ date: new Date(), wallet: 0n, market: -stake });
+      round.close = new Date();
     }
+    rounds.set(id, round);
+  }
+  // An unfilled member's refund releases their stake immediately. Only the
+  // remaining principal leaves the market on the round's final settlement.
+  for (const { close, remaining } of rounds.values()) {
+    if (close && remaining > 0n) changes.push({ date: close, wallet: 0n, market: -remaining });
   }
   return changes.sort((a, b) => a.date.getTime() - b.date.getTime());
 }

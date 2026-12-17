@@ -1,5 +1,6 @@
 import { prisma, type Prisma } from '@prediction-club/db';
 import { slugify } from '@prediction-club/shared';
+import { effectiveRoundStatus } from '@/lib/round-status';
 
 export interface CreateClubInput {
   name: string;
@@ -182,6 +183,10 @@ export class ClubController {
     const member = club.members.some(({ userId }) => userId === viewerId);
     return {
       ...club,
+      predictionRounds: club.predictionRounds.map(({ settledAt, ...round }) => ({
+        ...round,
+        status: effectiveRoundStatus({ ...round, settledAt }),
+      })),
       members: club.members.map(({ role, user }) => ({
         role,
         user: { ...user, walletAddress: member ? user.walletAddress : null },
@@ -212,7 +217,7 @@ export class ClubController {
         predictionRounds: {
           orderBy: { createdAt: 'desc' },
           take: 10,
-          select: { id: true, marketTitle: true, status: true, stakeTotal: true },
+          select: { id: true, marketTitle: true, status: true, settledAt: true, stakeTotal: true },
         },
         _count: {
           select: {

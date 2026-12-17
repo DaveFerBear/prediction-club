@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@prediction-club/db';
 import { sumLedgerAmounts } from '@prediction-club/shared';
 import { ClubController, ClubError } from '@/controllers';
+import { effectiveRoundStatus } from '@/lib/round-status';
 import { getCurrentUser } from '@/lib/auth';
 import { apiResponse, validationError, notFoundError, serverError } from '@/lib/api';
 
@@ -38,6 +39,10 @@ export async function GET(request: NextRequest, context: { params: unknown }) {
     });
     const history = entries.map(({ metadata, ...entry }) => ({
       ...entry,
+      predictionRound: entry.predictionRound && {
+        ...entry.predictionRound,
+        status: effectiveRoundStatus(entry.predictionRound),
+      },
       isCancellationReversal:
         entry.type === 'ADJUSTMENT' &&
         metadata !== null &&

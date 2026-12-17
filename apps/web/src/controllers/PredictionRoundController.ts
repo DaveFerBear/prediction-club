@@ -1,5 +1,11 @@
 import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
-import { prisma } from '@prediction-club/db';
+import { prisma, type PredictionRoundStatus } from '@prediction-club/db';
+import {
+  activeRoundWhere,
+  effectiveRoundStatus,
+  participatingMemberWhere,
+  roundStatusWhere,
+} from '@/lib/round-status';
 import { isAddress } from 'viem';
 import { readTradingStatus } from '@/lib/polymarket-collateral';
 import { GammaController, matchesCtfOrder } from './GammaController';
@@ -26,7 +32,7 @@ export interface ListPredictionRoundsInput {
   viewerId: string | null;
   page?: number;
   pageSize?: number;
-  status?: string;
+  status?: PredictionRoundStatus;
 }
 
 export class PredictionRoundController {
@@ -123,7 +129,7 @@ export class PredictionRoundController {
         where: {
           clubId,
           conditionId: { equals: conditionId, mode: 'insensitive' },
-          status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
+          ...activeRoundWhere,
         },
         select: { id: true },
       });
@@ -142,7 +148,7 @@ export class PredictionRoundController {
           userId: { in: memberIds },
           asset: 'pUSD',
           type: 'COMMIT',
-          predictionRound: { status: 'PENDING' },
+          predictionRound: roundStatusWhere('PENDING'),
         },
         select: { userId: true, amount: true },
       });
@@ -215,11 +221,7 @@ export class PredictionRoundController {
     const clubId = await this.getClubIdOrThrow(clubSlug, input.viewerId);
 
     const skip = (page - 1) * pageSize;
-    const where: Record<string, unknown> = { clubId };
-
-    if (status) {
-      where.status = status;
-    }
+    const where = { clubId, ...roundStatusWhere(status) };
 
     const [predictionRounds, total] = await Promise.all([
       prisma.predictionRound.findMany({
@@ -244,10 +246,8 @@ export class PredictionRoundController {
           settledAt: true,
           stakeTotal: true,
           createdAt: true,
-          _count: {
-            select: { members: true },
-          },
           members: {
+            where: participatingMemberWhere,
             select: { orderPrice: true, commitAmount: true, pnlAmount: true },
           },
         },
@@ -266,6 +266,8 @@ export class PredictionRoundController {
       }
       return {
         ...rest,
+        status: effectiveRoundStatus(round),
+        _count: { members: members.length },
         orderPrice: orderPrice?.toString() ?? null,
         totalCommit: totalCommit.toString(),
         totalPnl: totalPnl.toString(),

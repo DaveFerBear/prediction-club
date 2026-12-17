@@ -1,12 +1,7 @@
 import { ImageResponse } from 'next/og';
 import { prisma } from '@prediction-club/db';
 import { visibleClubWhere } from '@/controllers/ClubController';
-import {
-  computeClubPerformanceFromRounds,
-  type RoundMemberLike,
-  type OpenRoundMemberLike,
-} from '@/lib/performance';
-import { fetchMidpointPrices } from '@/lib/polymarket-prices';
+import { loadClubPerformance } from '@/lib/club-performance';
 import { fetchPriceHistory } from '@/lib/polymarket-history';
 
 async function fetchSparklinePoints(tokenId: string): Promise<string | null> {
@@ -56,58 +51,8 @@ export default async function OgImage({ params }: { params: { slug: string } }) 
   if (!club) return new Response(null, { status: 404, headers });
 
   // Compute 30d mark-to-market performance
-  const [settledMembers, openMembers] = await Promise.all([
-    prisma.predictionRoundMember.findMany({
-      where: { predictionRound: { clubId: club.id, status: 'SETTLED' } },
-      select: {
-        commitAmount: true,
-        payoutAmount: true,
-        pnlAmount: true,
-        predictionRound: { select: { clubId: true, createdAt: true, status: true } },
-      },
-    }),
-    prisma.predictionRoundMember.findMany({
-      where: {
-        predictionRound: {
-          clubId: club.id,
-          status: { in: ['COMMITTED', 'RESOLVED'] },
-        },
-      },
-      select: {
-        commitAmount: true,
-        orderPrice: true,
-        predictionRound: {
-          select: {
-            clubId: true,
-            createdAt: true,
-            status: true,
-            targetTokenId: true,
-            outcome: true,
-            targetOutcome: true,
-          },
-        },
-      },
-    }),
-  ]);
-
-  const tokenIds = [
-    ...new Set(
-      openMembers
-        .filter((m) => m.predictionRound.status === 'COMMITTED')
-        .map((m) => m.predictionRound.targetTokenId)
-    ),
-  ];
-  const prices = await fetchMidpointPrices(tokenIds);
-  const openForClub = openMembers as unknown as OpenRoundMemberLike[];
-
-  const perf = computeClubPerformanceFromRounds(
-    settledMembers as unknown as RoundMemberLike[],
-    30,
-    undefined,
-    openForClub.length > 0 ? { members: openForClub, prices } : undefined
-  );
-
-  const returnPct = perf.hasWindowActivity ? perf.simpleReturn * 100 : null;
+  const perf = (await loadClubPerformance([club.id])).get(club.id);
+  const returnPct = perf?.hasWindowActivity ? perf.simpleReturn * 100 : null;
   const returnText =
     returnPct != null
       ? `${returnPct >= 0 ? '+' : ''}${returnPct.toFixed(1)}%`
@@ -117,7 +62,7 @@ export default async function OgImage({ params }: { params: { slug: string } }) 
 
   // Fetch sparkline for the most recent committed prediction
   const latestRound = await prisma.predictionRound.findFirst({
-    where: { clubId: club.id, status: { in: ['COMMITTED', 'RESOLVED'] } },
+    where: { clubId: club.id, settledAt: null, status: { in: ['COMMITTED', 'RESOLVED'] } },
     orderBy: { createdAt: 'desc' },
     select: { targetTokenId: true },
   });

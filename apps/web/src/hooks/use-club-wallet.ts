@@ -2,6 +2,7 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 import { useSWRConfig } from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
+import { refreshClubBalances } from '@/lib/refresh-club-balances';
 import { ApiError, useApi } from './use-api';
 
 type ClubWalletPayload = {
@@ -18,6 +19,7 @@ type ClubWalletPayload = {
     createdAt: string;
     balance: string;
     pUsdBalance: string | null;
+    awaitingSettlementRoundIds: string[];
     redemptionApproval: { roundId: string; title: string } | 'unavailable' | null;
   } | null;
 };
@@ -25,6 +27,22 @@ type ClubWalletPayload = {
 type Approval = { walletId: string; roundId: string };
 
 export type ClubWalletSummary = NonNullable<ClubWalletPayload['wallet']>;
+
+// Once the operator is approved, redemptionApproval goes away before the
+// worker has paid. Follow exactly the approved round through settlement.
+export function awaitingApprovedPayout(
+  wallet: ClubWalletSummary | null | undefined,
+  approval: Approval | undefined,
+  userId: string | undefined
+) {
+  return Boolean(
+    wallet &&
+    approval &&
+    wallet.userId === userId &&
+    wallet.id === approval.walletId &&
+    wallet.awaitingSettlementRoundIds.includes(approval.roundId)
+  );
+}
 
 const clubWalletKey = (slug: string) => `/api/clubs/${slug}/wallet`;
 
@@ -65,18 +83,21 @@ export function useClubWallet(slug?: string) {
     }
   );
   const approval = redemption.data?.data;
-  const sameApproval = (wallet?: ClubWalletSummary | null) =>
-    Boolean(
-      approval &&
-      wallet?.redemptionApproval &&
-      wallet.redemptionApproval !== 'unavailable' &&
-      approval.walletId === wallet.id &&
-      approval.roundId === wallet.redemptionApproval.roundId
-    );
   const query = useSWR<ApiResponse<ClubWalletPayload>>(
     key,
     (url: string) => fetch<ApiResponse<ClubWalletPayload>>(url),
-    { refreshInterval: (data) => (sameApproval(data?.data?.wallet) ? 15_000 : 0) }
+    {
+      onSuccess: (data) => {
+        const wallet = data.data?.wallet;
+        if (!slug || !wallet || wallet.userId !== user?.id || wallet.id !== approval?.walletId)
+          return;
+        if (awaitingApprovedPayout(wallet, approval, user.id)) return;
+        redemption.reset();
+        void refreshClubBalances(mutate, slug, { skipWallet: true });
+      },
+      refreshInterval: (data) =>
+        awaitingApprovedPayout(data?.data?.wallet, approval, user?.id) ? 15_000 : 0,
+    }
   );
   const result = query.data?.data?.wallet;
   const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
@@ -103,7 +124,7 @@ export function useClubWallet(slug?: string) {
       approve: approveRedemption,
       isApproving: redemption.isMutating,
       error: redemption.error,
-      approved: sameApproval(wallet),
+      approved: awaitingApprovedPayout(wallet, approval, user?.id),
     },
     isLoading: query.isLoading,
     error: query.error,

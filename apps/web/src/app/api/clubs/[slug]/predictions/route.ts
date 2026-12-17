@@ -1,6 +1,7 @@
 import { newOrdersEnabled } from '@/lib/order-availability';
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
+import { PredictionRoundStatus } from '@prediction-club/db';
 import { PredictionRoundController, PredictionRoundError } from '@/controllers';
 import {
   apiResponse,
@@ -83,7 +84,10 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
     const { searchParams } = new URL(request.url);
     const page = parseInt(searchParams.get('page') || '1');
     const pageSize = parseInt(searchParams.get('pageSize') || '20');
-    const status = searchParams.get('status') || undefined;
+    const status = z.nativeEnum(PredictionRoundStatus).optional().safeParse(
+      searchParams.get('status') || undefined
+    );
+    if (!status.success) return validationError('Invalid prediction status.');
 
     const viewer = await getCurrentUser(request);
     const result = await PredictionRoundController.listPredictionRounds({
@@ -91,7 +95,7 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       viewerId: viewer?.id ?? null,
       page,
       pageSize,
-      status,
+      status: status.data,
     });
 
     return apiResponse({ ...result, newOrdersEnabled });

@@ -11,7 +11,7 @@ export type RoundMemberLike = {
   payoutAmount: string;
   pnlAmount: string;
   predictionRound: {
-    createdAt: string;
+    createdAt: string | Date;
     clubId: string;
     status: string;
   };
@@ -32,7 +32,7 @@ export type OpenRoundMemberLike = {
   commitAmount: string;
   orderPrice: string | null;
   predictionRound: {
-    createdAt: string;
+    createdAt: string | Date;
     clubId: string;
     status: string;
     targetTokenId: string;

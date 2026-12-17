@@ -1,64 +1,14 @@
 import type { Metadata } from 'next';
 import { prisma } from '@prediction-club/db';
 import { visibleClubWhere } from '@/controllers/ClubController';
-import {
-  computeClubPerformanceFromRounds,
-  type RoundMemberLike,
-  type OpenRoundMemberLike,
-} from '@/lib/performance';
-import { fetchMidpointPrices } from '@/lib/polymarket-prices';
+import { loadClubPerformance } from '@/lib/club-performance';
 
 export const dynamic = 'force-dynamic';
 
 async function getClubReturn(clubId: string): Promise<string | null> {
   try {
-    const [settled, open] = await Promise.all([
-      prisma.predictionRoundMember.findMany({
-        where: { predictionRound: { clubId, status: 'SETTLED' } },
-        select: {
-          commitAmount: true,
-          payoutAmount: true,
-          pnlAmount: true,
-          predictionRound: { select: { clubId: true, createdAt: true, status: true } },
-        },
-      }),
-      prisma.predictionRoundMember.findMany({
-        where: { predictionRound: { clubId, status: { in: ['COMMITTED', 'RESOLVED'] } } },
-        select: {
-          commitAmount: true,
-          orderPrice: true,
-          predictionRound: {
-            select: {
-              clubId: true,
-              createdAt: true,
-              status: true,
-              targetTokenId: true,
-              outcome: true,
-              targetOutcome: true,
-            },
-          },
-        },
-      }),
-    ]);
-
-    const tokenIds = [
-      ...new Set(
-        open
-          .filter((m) => m.predictionRound.status === 'COMMITTED')
-          .map((m) => m.predictionRound.targetTokenId)
-      ),
-    ];
-    const prices = await fetchMidpointPrices(tokenIds);
-    const openMembers = open as unknown as OpenRoundMemberLike[];
-
-    const perf = computeClubPerformanceFromRounds(
-      settled as unknown as RoundMemberLike[],
-      30,
-      undefined,
-      openMembers.length > 0 ? { members: openMembers, prices } : undefined
-    );
-
-    if (!perf.hasWindowActivity) return null;
+    const perf = (await loadClubPerformance([clubId])).get(clubId);
+    if (!perf?.hasWindowActivity) return null;
     const pct = perf.simpleReturn * 100;
     return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
   } catch {

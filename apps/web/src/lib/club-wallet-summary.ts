@@ -2,6 +2,7 @@ import { prisma, type ClubWallet } from '@prediction-club/db';
 import { POLYMARKET_CONTRACTS as contracts } from '@prediction-club/shared/polymarket-contracts';
 import { isAddress } from 'viem';
 import { readTradingStatus } from './polymarket-collateral';
+import { participatingMemberWhere } from './round-status';
 import { pendingRedemption } from './club-redemption';
 
 type Wallet = Pick<
@@ -20,6 +21,20 @@ type Wallet = Pick<
 
 export async function clubWalletSummary(wallet: Wallet) {
   const safe = wallet.polymarketSafeAddress;
+  // Read the settlement marker first so a poll observing final settlement
+  // refreshes both balances after the worker committed its payout transaction.
+  const awaitingSettlement =
+    safe && !wallet.isDisabled
+      ? await prisma.predictionRoundMember.findMany({
+          where: {
+            ...participatingMemberWhere,
+            userId: wallet.userId,
+            settledAt: null,
+            predictionRound: { clubId: wallet.clubId, status: 'RESOLVED', settledAt: null },
+          },
+          select: { predictionRoundId: true },
+        })
+      : [];
   const [entries, trading] = await Promise.all([
     safe
       ? prisma.ledgerEntry.findMany({
@@ -54,6 +69,7 @@ export async function clubWalletSummary(wallet: Wallet) {
     automationReady:
       !wallet.isDisabled && wallet.provisioningStatus === 'READY' && trading?.ready === true,
     pUsdBalance: trading?.balance.toString() ?? null,
+    awaitingSettlementRoundIds: awaitingSettlement.map((m) => m.predictionRoundId),
     redemptionApproval: safe && !trading ? ('unavailable' as const) : approval,
     balance: entries.reduce((sum, entry) => sum + BigInt(entry.amount), 0n).toString(),
   };
