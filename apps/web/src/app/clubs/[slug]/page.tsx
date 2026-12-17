@@ -110,7 +110,6 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
   const [applyMessage, setApplyMessage] = useState('');
   const [applySuccess, setApplySuccess] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
-  const [withdrawMessage, setWithdrawMessage] = useState<string | null>(null);
 
   const {
     applications,
@@ -173,18 +172,6 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
       setApplyMessage('');
     } catch (err) {
       setApplyError(err instanceof Error ? err.message : 'Failed to submit application.');
-    }
-  };
-
-  const handleRequestWithdraw = async () => {
-    setWithdrawMessage(null);
-    try {
-      await apiFetch(`/api/clubs/${params.slug}/wallet/withdraw`, {
-        method: 'POST',
-      });
-      setWithdrawMessage('Withdrawal requested.');
-    } catch (err) {
-      setWithdrawMessage(err instanceof Error ? err.message : 'Unable to request withdrawal.');
     }
   };
 
@@ -366,10 +353,9 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
               onInitWallet={setup.initWallet}
               redemption={setup.redemption}
               onRefreshWallet={setup.refreshWallet}
-              onWithdraw={handleRequestWithdraw}
+              slug={params.slug}
               walletInitializing={setup.walletInitializing}
               walletInitError={setup.walletInitError}
-              withdrawMessage={withdrawMessage}
             />
           </section>
         ) : null}

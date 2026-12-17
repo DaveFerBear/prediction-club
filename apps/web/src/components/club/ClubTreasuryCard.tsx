@@ -9,6 +9,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@prediction-club/ui';
+import { WithdrawalPanel } from './WithdrawalPanel';
 import { CopyableAddress } from '@/components/copyable-address';
 import { newOrdersEnabled } from '@/lib/order-availability';
 import type { ClubWalletSummary } from '@/hooks/use-club-wallet';
@@ -16,6 +17,7 @@ import type { ClubWalletSummary } from '@/hooks/use-club-wallet';
 type ProvisioningStatus = 'PENDING' | 'PROVISIONING' | 'READY' | 'FAILED';
 
 type TreasuryWallet = {
+  id: string;
   walletAddress: string | null;
   balance: string;
   pUsdBalance: string | null;
@@ -30,7 +32,7 @@ type ClubTreasuryCardProps = {
   wallet: TreasuryWallet | null;
   onInitWallet: () => Promise<void>;
   onRefreshWallet: () => Promise<void>;
-  onWithdraw: () => Promise<void>;
+  slug: string;
   walletInitializing: boolean;
   walletInitError?: Error;
   redemption: {
@@ -39,7 +41,6 @@ type ClubTreasuryCardProps = {
     approved: boolean;
     error?: Error;
   };
-  withdrawMessage: string | null;
 };
 
 export function ClubTreasuryCard(props: ClubTreasuryCardProps) {
@@ -47,11 +48,10 @@ export function ClubTreasuryCard(props: ClubTreasuryCardProps) {
     wallet,
     onInitWallet,
     onRefreshWallet,
-    onWithdraw,
+    slug,
     walletInitializing,
     walletInitError,
     redemption,
-    withdrawMessage,
   } = props;
   const pending = wallet?.redemptionApproval;
 
@@ -138,9 +138,11 @@ export function ClubTreasuryCard(props: ClubTreasuryCardProps) {
               <Button size="sm" variant="outline" onClick={() => void onRefreshWallet()}>
                 Refresh
               </Button>
-              <Button size="sm" variant="outline" onClick={() => void onWithdraw()}>
-                Withdraw
-              </Button>
+              {!wallet.isDisabled &&
+                wallet.provisioningStatus === 'READY' &&
+                wallet.walletAddress && (
+                  <WithdrawalPanel key={wallet.id} slug={slug} walletId={wallet.id} />
+                )}
             </div>
 
             {newOrdersEnabled && (
@@ -158,10 +160,6 @@ export function ClubTreasuryCard(props: ClubTreasuryCardProps) {
               <p className="text-xs text-destructive">
                 {wallet.provisioningError ?? 'Wallet provisioning failed. Retry initialize wallet.'}
               </p>
-            ) : null}
-
-            {withdrawMessage ? (
-              <p className="text-xs text-muted-foreground">{withdrawMessage}</p>
             ) : null}
           </div>
         ) : newOrdersEnabled ? (
