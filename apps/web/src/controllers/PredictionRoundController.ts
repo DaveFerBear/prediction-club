@@ -104,111 +104,128 @@ export class PredictionRoundController {
       throw error;
     }
 
-    // Legacy USDC.e ledger entries and old READY flags cannot establish current
-    // buying power. Check each member without submitting approvals or wrapping funds.
-    const balances = await Promise.all(
-      Array.from(clubWalletByUser, async ([userId, { safeAddress }]) => {
-        if (!isAddress(safeAddress))
-          throw new LedgerError('INVALID_SAFE', 'Invalid club Safe address');
-        const trading = await readTradingStatus(safeAddress);
-        if (!trading.ready) {
+    const predictionRound = await prisma.$transaction(
+      async (tx) => {
+        // Redemption sweeps a Safe's entire condition. Serialize concurrent web
+        // and agent requests on the club row before checking for an open round.
+        await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${clubId} FOR UPDATE`;
+        const overlapping = await tx.predictionRound.findFirst({
+          where: {
+            clubId,
+            conditionId: { equals: conditionId, mode: 'insensitive' },
+            ...activeRoundWhere,
+          },
+          select: { id: true },
+        });
+        if (overlapping) {
           throw new LedgerError(
-            'APPROVALS_REQUIRED',
-            'A member needs to update trading approvals in the club treasury.'
+            'ACTIVE_CONDITION',
+            'This club already has an unsettled prediction for this market.'
           );
         }
-        return [userId, trading.balance] as const;
-      })
-    );
 
-    const predictionRound = await prisma.$transaction(async (tx) => {
-      // Redemption sweeps a Safe's entire condition. Serialize concurrent web
-      // and agent requests on the club row before checking for an open round.
-      await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${clubId} FOR UPDATE`;
-      const overlapping = await tx.predictionRound.findFirst({
-        where: {
-          clubId,
-          conditionId: { equals: conditionId, mode: 'insensitive' },
-          ...activeRoundWhere,
-        },
-        select: { id: true },
-      });
-      if (overlapping) {
-        throw new LedgerError(
-          'ACTIVE_CONDITION',
-          'This club already has an unsettled prediction for this market.'
-        );
-      }
-
-      // A pending BUY may still be absent from the on-chain balance. Reserve
-      // its full budget under the same club lock as the new commitments.
-      const pending = await tx.ledgerEntry.findMany({
-        where: {
-          clubId,
-          userId: { in: memberIds },
-          asset: 'pUSD',
-          type: 'COMMIT',
-          predictionRound: roundStatusWhere('PENDING'),
-        },
-        select: { userId: true, amount: true },
-      });
-      const available = new Map(balances);
-      for (const entry of pending) {
-        const signedAmount = BigInt(entry.amount);
-        if (signedAmount >= 0n)
-          throw new LedgerError('INVALID_COMMIT', 'Invalid pending commitment.');
-        available.set(entry.userId, (available.get(entry.userId) ?? 0n) + signedAmount);
-      }
-      if (memberIds.some((userId) => (available.get(userId) ?? 0n) < BigInt(commitAmount))) {
-        throw new LedgerError(
-          'INSUFFICIENT_PUSD',
-          'A member has insufficient pUSD available after pending commitments.'
-        );
-      }
-      const created = await tx.predictionRound.create({
-        data: {
-          clubId,
-          createdByUserId: adminUserId,
-          conditionId: conditionId.toLowerCase(),
-          marketId,
-          marketSlug,
-          marketTitle,
-          marketEndAt: parsedMarketEndAt,
-          commentary,
-          targetTokenId,
-          targetOutcome,
-          stakeTotal,
-          status: 'PENDING',
-          members: {
-            create: activeMembers.map((m) => ({
-              userId: m.userId,
-              commitAmount,
-            })),
+        // A pending BUY may still be absent from the on-chain balance. Reserve
+        // its full budget under the same club lock as the new commitments.
+        const pending = await tx.ledgerEntry.findMany({
+          where: {
+            clubId,
+            userId: { in: memberIds },
+            asset: 'pUSD',
+            type: 'COMMIT',
+            predictionRound: roundStatusWhere('PENDING'),
           },
-        },
-        include: {
-          members: true,
-        },
-      });
+          select: { userId: true, amount: true },
+        });
+        // Serialize withdrawals with stake reservations. Capture holds first,
+        // then read chain balances so a just-confirmed transfer cannot be spent again.
+        const withdrawals = await tx.withdrawal.findMany({
+          where: {
+            clubWalletId: { in: [...clubWalletByUser.values()].map((w) => w.id) },
+            status: 'PENDING',
+            asset: 'pUSD',
+          },
+          select: { amount: true, clubWallet: { select: { userId: true } } },
+        });
+        // Legacy USDC.e ledger entries and old READY flags cannot establish current
+        // buying power. Check each member without submitting approvals or wrapping funds.
+        const balances = await Promise.all(
+          Array.from(clubWalletByUser, async ([userId, { safeAddress }]) => {
+            if (!isAddress(safeAddress))
+              throw new LedgerError('INVALID_SAFE', 'Invalid club Safe address');
+            const trading = await readTradingStatus(safeAddress);
+            if (!trading.ready) {
+              throw new LedgerError(
+                'APPROVALS_REQUIRED',
+                'A member needs to update trading approvals in the club treasury.'
+              );
+            }
+            return [userId, trading.balance] as const;
+          })
+        );
 
-      await LedgerController.createEntries(
-        activeMembers.map((member) => ({
-          safeAddress: clubWalletByUser.get(member.userId)?.safeAddress ?? '',
-          clubWalletId: clubWalletByUser.get(member.userId)?.id ?? null,
-          clubId,
-          userId: member.userId,
-          predictionRoundId: created.id,
-          type: 'COMMIT',
-          amount: `-${commitAmount}`,
-          asset: 'pUSD',
-          metadata: undefined,
-          txHash: undefined,
-        })),
-        tx as Parameters<typeof LedgerController.createEntries>[1]
-      );
+        const available = new Map(balances);
+        for (const row of withdrawals) {
+          const id = row.clubWallet.userId;
+          available.set(id, (available.get(id) ?? 0n) - BigInt(row.amount));
+        }
+        for (const entry of pending) {
+          const signedAmount = BigInt(entry.amount);
+          if (signedAmount >= 0n)
+            throw new LedgerError('INVALID_COMMIT', 'Invalid pending commitment.');
+          available.set(entry.userId, (available.get(entry.userId) ?? 0n) + signedAmount);
+        }
+        if (memberIds.some((userId) => (available.get(userId) ?? 0n) < BigInt(commitAmount))) {
+          throw new LedgerError(
+            'INSUFFICIENT_PUSD',
+            'A member has insufficient pUSD available after pending commitments.'
+          );
+        }
+        const created = await tx.predictionRound.create({
+          data: {
+            clubId,
+            createdByUserId: adminUserId,
+            conditionId: conditionId.toLowerCase(),
+            marketId,
+            marketSlug,
+            marketTitle,
+            marketEndAt: parsedMarketEndAt,
+            commentary,
+            targetTokenId,
+            targetOutcome,
+            stakeTotal,
+            status: 'PENDING',
+            members: {
+              create: activeMembers.map((m) => ({
+                userId: m.userId,
+                commitAmount,
+              })),
+            },
+          },
+          include: {
+            members: true,
+          },
+        });
 
-      return created;
-    });
+        await LedgerController.createEntries(
+          activeMembers.map((member) => ({
+            safeAddress: clubWalletByUser.get(member.userId)?.safeAddress ?? '',
+            clubWalletId: clubWalletByUser.get(member.userId)?.id ?? null,
+            clubId,
+            userId: member.userId,
+            predictionRoundId: created.id,
+            type: 'COMMIT',
+            amount: `-${commitAmount}`,
+            asset: 'pUSD',
+            metadata: undefined,
+            txHash: undefined,
+          })),
+          tx as Parameters<typeof LedgerController.createEntries>[1]
+        );
+
+        return created;
+      },
+      { timeout: 15000 }
+    );
 
     return predictionRound;
   }

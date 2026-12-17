@@ -1,3 +1,11 @@
+import { isAddressEqual, recoverMessageAddress } from 'viem';
+import { verifyGoogleIdentity } from './turnkey-auth';
+import {
+  withdrawalPayload,
+  withdrawalNonce,
+  type WithdrawalPlan,
+  type WithdrawalProof,
+} from './withdrawal';
 import { createPrivateKey, createSign } from 'crypto';
 import { prisma } from '@prediction-club/db';
 
@@ -404,12 +412,15 @@ export async function signDigestWithTurnkey(input: {
 
     for (const parameters of paramVariants) {
       try {
-        const response = await turnkeyPost<Record<string, unknown>>('/public/v1/submit/sign_raw_payload', {
-          type: TURNKEY_SIGN_ACTIVITY_TYPE,
-          timestampMs: nowTimestampMs(),
-          organizationId: input.organizationId,
-          parameters,
-        });
+        const response = await turnkeyPost<Record<string, unknown>>(
+          '/public/v1/submit/sign_raw_payload',
+          {
+            type: TURNKEY_SIGN_ACTIVITY_TYPE,
+            timestampMs: nowTimestampMs(),
+            organizationId: input.organizationId,
+            parameters,
+          }
+        );
         return extractTurnkeySignature(response);
       } catch (error) {
         lastError = error;
@@ -710,4 +721,64 @@ export async function createClubWalletForSubOrganization(input: {
     walletAccountId: walletAccount.walletAccountId,
     walletId,
   };
+}
+
+// Only the browser holds the session private key. The application API key
+// initiates the login, but never signs a withdrawal or its raw payload.
+export async function signInteractiveWithdrawal(
+  plan: WithdrawalPlan,
+  proof: WithdrawalProof,
+  endUserId: string
+) {
+  const { publicKey, identitySignature, signingSignature, oidcToken } = proof;
+  const { identity, signing, id } = withdrawalPayload(plan);
+  await verifyGoogleIdentity(oidcToken, withdrawalNonce(publicKey));
+  const login = await turnkeyPost<{ activity?: { status: string } }>(
+    '/public/v1/submit/oauth_login',
+    {
+      type: 'ACTIVITY_TYPE_OAUTH_LOGIN',
+      timestampMs: nowTimestampMs(),
+      organizationId: plan.organizationId,
+      parameters: { oidcToken, publicKey, expirationSeconds: '120' },
+    }
+  );
+  if (login.activity?.status !== 'ACTIVITY_STATUS_COMPLETED') throw new Error('Login failed');
+
+  async function stamped<T>(path: string, body: object, signature: string): Promise<T> {
+    const stamp = stringToBase64Url(
+      JSON.stringify({
+        publicKey,
+        scheme: 'SIGNATURE_SCHEME_TK_API_P256',
+        signature,
+      })
+    );
+    const response = await fetch(TURNKEY_BASE_URL + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Stamp': stamp },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error('Interactive authorization failed');
+    return response.json();
+  }
+  const user = await stamped<{ organizationId: string; userId: string }>(
+    '/public/v1/query/whoami',
+    identity,
+    identitySignature
+  );
+  if (user.organizationId !== plan.organizationId || user.userId !== endUserId)
+    throw new Error('Wrong wallet identity');
+  const signed = await stamped<{
+    activity: { status: string; organizationId: string; result: unknown };
+  }>('/public/v1/submit/sign_raw_payload', signing, signingSignature);
+  if (
+    signed.activity.status !== 'ACTIVITY_STATUS_COMPLETED' ||
+    signed.activity.organizationId !== plan.organizationId
+  )
+    throw new Error('Signature not authorized');
+  const signature = extractTurnkeySignature(signed.activity.result);
+  const signer = await recoverMessageAddress({ message: { raw: id }, signature });
+  if (!isAddressEqual(signer, plan.owner)) throw new Error('Wrong Safe signer');
+  return signature;
 }

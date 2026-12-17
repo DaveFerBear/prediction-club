@@ -48,7 +48,7 @@ function getSignWithCandidates(walletAddress: Address, walletAccountId: string):
   return Array.from(new Set([checksummedAddress, walletAddress, walletAccountId]));
 }
 
-function getRelayerUrl(): string {
+export function getRelayerUrl(): string {
   const relayerUrl = process.env.POLYMARKET_RELAYER_URL?.trim();
   if (!relayerUrl) {
     throw new Error('POLYMARKET_RELAYER_URL is required');
@@ -56,7 +56,7 @@ function getRelayerUrl(): string {
   return relayerUrl;
 }
 
-function getBuilderConfig(): BuilderConfig {
+export function getBuilderConfig(): BuilderConfig {
   const key = process.env.POLY_BUILDER_API_KEY;
   const secret = process.env.POLY_BUILDER_SECRET;
   const passphrase = process.env.POLY_BUILDER_PASSPHRASE;
