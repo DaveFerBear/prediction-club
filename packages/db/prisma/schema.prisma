@@ -125,11 +125,40 @@ model ClubWallet {
 
   ledgerEntries           LedgerEntry[]
 
+  withdrawals            Withdrawal[]
+
   @@unique([userId, clubId])
   @@index([clubId, isDisabled])
   @@index([provisioningStatus])
   @@index([polymarketSafeAddress])
   @@index([turnkeyWalletAddress])
+}
+
+// One signed Safe transfer per nonce. The worker only observes receipts.
+enum WithdrawalStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+}
+
+model Withdrawal {
+  id           String           @id // Safe transaction hash
+  clubWalletId String
+  clubWallet   ClubWallet       @relation(fields: [clubWalletId], references: [id], onDelete: Restrict)
+  safeAddress  String
+  destination  String
+  asset        String
+  amount       String           // positive base units
+  nonce        String
+  fromBlock    BigInt
+  status       WithdrawalStatus @default(PENDING)
+  txHash       String?          @unique
+  relayId      String?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  @@unique([clubWalletId, nonce])
+  @@index([status, updatedAt])
 }
 
 enum ClubWalletProvisioningStatus {
@@ -267,6 +296,7 @@ model PredictionRoundMember {
 
   // Settlement metadata: null at creation, set when member settlement is finalized.
   redeemedAmount String   @default("0") // Actual collateral redeemed back into the wallet.
+  redemptionAttempt Json? // Pending relay identity and expected position, cleared on verified receipt.
   redemptionTxHash String? // On-chain redemption transaction hash.
   redemptionError String? // Last redemption error observed for this member.
   redeemedAt     DateTime? // Timestamp when winning shares were redeemed (or zero payout finalized).
