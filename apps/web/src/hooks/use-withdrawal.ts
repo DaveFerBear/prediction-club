@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import useSWR, { useSWRConfig } from 'swr';
+import { useSWRConfig } from 'swr';
+import { useWithdrawalSnapshot, withdrawalUrl } from './use-withdrawal-snapshot';
 import type { ApiResponse } from '@prediction-club/shared';
 import { parsePusd } from '@/lib/stake-budget';
 import { refreshClubBalances } from '@/lib/refresh-club-balances';
@@ -8,7 +9,6 @@ import {
   withdrawalPayload,
   type WithdrawalAsset,
   type WithdrawalPlan,
-  type WithdrawalSnapshot,
   type WithdrawalRecord,
 } from '@/lib/withdrawal';
 import { ApiError, useApi } from './use-api';
@@ -29,14 +29,7 @@ export function useWithdrawal(slug: string, walletId: string) {
   const [step, set] = useState<Step>({ tag: 'edit' });
   const [asset, setAsset] = useState<WithdrawalAsset>('pUSD');
   const [input, setInput] = useState('');
-  const url = '/api/clubs/' + encodeURIComponent(slug) + '/wallet/withdraw';
-  const snapshotForOwner = async () => {
-    const { data } = await fetch<ApiResponse<WithdrawalSnapshot>>(url, { cache: 'no-store' });
-    if (!data || data.walletId !== walletId || data.organizationId !== user?.turnkeySubOrgId)
-      throw new Error('The signed-in wallet changed. Reload the page.');
-    return data;
-  };
-  const query = useSWR(user ? [url, user.id, walletId] : null, snapshotForOwner, {
+  const query = useWithdrawalSnapshot(slug, walletId, {
     refreshInterval: (data) =>
       data?.redemptionInProgress ||
       data?.latest?.status === 'PENDING' ||
@@ -127,7 +120,7 @@ export function useWithdrawal(slug: string, walletId: string) {
     set({ tag: 'sending' });
     const id = withdrawalPayload(plan).id;
     try {
-      const result = await fetch<ApiResponse<WithdrawalRecord>>(url, {
+      const result = await fetch<ApiResponse<WithdrawalRecord>>(withdrawalUrl(slug), {
         method: 'POST',
         body: JSON.stringify({
           walletId,

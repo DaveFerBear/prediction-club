@@ -93,11 +93,15 @@ function treasury(status, wallet = ready, approved = false) {
   );
 }
 
-test('treasury keeps withdrawal and refresh available when new orders pause, and separates holdings from the ledger', () => {
+test('treasury keeps withdrawal and refresh available when new orders pause, and separates holdings from the recorded balance', () => {
   for (const status of ['ready', 'fund', 'approval', 'paused']) {
     const markup = treasury(status);
     assert.match(markup, /1\.369862 pUSD/);
-    assert.match(markup, /<details>?.*?ledger including legacy USDC\.e · \$1\.39.*?<\/details>/);
+    assert.match(
+      markup,
+      /<details\b[^>]*>.*?Club balance including older USDC\.e funds · \$1\.39.*?<\/details>/
+    );
+    assert.doesNotMatch(markup, /ledger/i);
     assert.doesNotMatch(markup, /Available|Withdrawals open soon/);
     assert.match(markup, />Withdraw<\/button>/);
     assert.match(markup, />Refresh<\/button>/);
@@ -120,4 +124,50 @@ test('payout consent shows the lasting scope before the action and preserves ver
   const unavailable = treasury('unavailable', { ...ready, redemptionApproval: 'unavailable' });
   assert.match(unavailable, /Refresh to try again/);
   assert.doesNotMatch(unavailable, /Approve redemption|1\.369862/);
+});
+
+test('the header and account show the same balance with open stakes kept separate', () => {
+  const { SWRConfig } = require('swr');
+  const { Header } = require('@/components/header');
+  const { AccountBalances } = require('@/components/account-balances');
+  const wallet = {
+    ...ready,
+    club: { slug: 'active', name: 'Active club' },
+    inPredictions: '2000000',
+  };
+  const fallback = {
+    '/api/user/balance': { success: true, data: { balance: ready.balance, history: [] } },
+    '/api/profile/wallets': {
+      success: true,
+      data: {
+        inPredictions: wallet.inPredictions,
+        wallets: [
+          wallet,
+          { ...wallet, id: 'former', club: null, balance: '0', inPredictions: null },
+        ],
+      },
+    },
+  };
+  const render = (view) =>
+    renderToStaticMarkup(
+      React.createElement(
+        AppSessionContext.Provider,
+        { value: account },
+        React.createElement(
+          SWRConfig,
+          { value: { fallback, revalidateOnMount: false } },
+          React.createElement(view)
+        )
+      )
+    );
+  const header = render(Header);
+  const profile = render(AccountBalances);
+  for (const view of [header, profile]) {
+    assert.match(view, />Balance<.*?\$1\.39</);
+    assert.doesNotMatch(view, /ledger|\$3\.39/i);
+  }
+  assert.match(profile, />In predictions<.*?\$2\.00</);
+  assert.match(profile, /\$2\.00 in predictions/);
+  assert.equal(profile.match(/aria-label="Available to withdraw from /g)?.length, 1);
+  assert.match(profile, /Membership inactive/);
 });

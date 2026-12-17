@@ -100,10 +100,8 @@ export function ClubTreasuryCard({ slug, setup }: { slug: string; setup: ClubSet
                   <CopyableAddress address={wallet.walletAddress} variant="compact" />
                 </div>
               )}
-              <p>Club ledger including legacy USDC.e · ${formatUsdAmount(wallet.balance)}</p>
-              {canWithdraw && (
-                <p>New predictions use pUSD. You can withdraw legacy USDC.e separately.</p>
-              )}
+              <p>Club balance including older USDC.e funds · ${formatUsdAmount(wallet.balance)}</p>
+              {canWithdraw && <p>New predictions use pUSD. You can withdraw USDC.e separately.</p>}
             </details>
           </>
         ) : (

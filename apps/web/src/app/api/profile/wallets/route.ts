@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@prediction-club/db';
 import { apiResponse, serverError, unauthorizedError } from '@/lib/api';
 import { AuthError, requireAuth } from '@/lib/auth';
+import { activeRoundWhere, participatingMemberWhere } from '@/lib/round-status';
 
 export async function GET(request: NextRequest) {
   try {
@@ -36,19 +37,34 @@ export async function GET(request: NextRequest) {
     const addresses = wallets
       .map((wallet) => wallet.polymarketSafeAddress)
       .filter((address): address is string => Boolean(address));
-    const entries =
-      addresses.length === 0
-        ? []
-        : await prisma.ledgerEntry.findMany({
-            where: {
-              userId: user.id,
-              safeAddress: { in: addresses },
-            },
-            select: {
-              safeAddress: true,
-              amount: true,
-            },
-          });
+    const activeClubIds = wallets
+      .filter((wallet) => wallet.club.members.length > 0)
+      .map((wallet) => wallet.club.id);
+    const [entries, stakes] = await Promise.all([
+      prisma.ledgerEntry.findMany({
+        where: { userId: user.id, safeAddress: { in: addresses } },
+        select: { safeAddress: true, amount: true },
+      }),
+      prisma.predictionRoundMember.findMany({
+        where: {
+          ...participatingMemberWhere,
+          userId: user.id,
+          settledAt: null,
+          predictionRound: { ...activeRoundWhere, clubId: { in: activeClubIds } },
+        },
+        select: { commitAmount: true, predictionRound: { select: { clubId: true } } },
+      }),
+    ]);
+
+    // Stakes have already been deducted from the recorded balance.
+    const stakesByClub = new Map<string, bigint>();
+    let inPredictions = 0n;
+    for (const stake of stakes) {
+      const { clubId } = stake.predictionRound;
+      const amount = BigInt(stake.commitAmount);
+      stakesByClub.set(clubId, (stakesByClub.get(clubId) ?? 0n) + amount);
+      inPredictions += amount;
+    }
 
     const balanceByAddress = new Map<string, bigint>();
     for (const entry of entries) {
@@ -57,6 +73,7 @@ export async function GET(request: NextRequest) {
     }
 
     return apiResponse({
+      inPredictions: inPredictions.toString(),
       wallets: wallets.map((wallet) => ({
         id: wallet.id,
         club:
@@ -68,6 +85,10 @@ export async function GET(request: NextRequest) {
         provisioningStatus: wallet.provisioningStatus,
         provisioningError: wallet.provisioningError,
         isDisabled: wallet.isDisabled,
+        inPredictions:
+          wallet.club.members.length > 0
+            ? (stakesByClub.get(wallet.club.id) ?? 0n).toString()
+            : null,
         balance: wallet.polymarketSafeAddress
           ? (balanceByAddress.get(wallet.polymarketSafeAddress) ?? 0n).toString()
           : '0',

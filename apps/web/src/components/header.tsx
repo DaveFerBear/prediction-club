@@ -62,7 +62,7 @@ export function Header({ variant = 'default' }: { variant?: 'default' | 'ghost' 
                 href="/profile"
                 className="flex flex-col rounded-md border border-input px-2 py-1 text-right sm:flex-row sm:items-center sm:gap-2"
               >
-                <span className="text-xs text-muted-foreground">Ledger</span>
+                <span className="text-xs text-muted-foreground">Balance</span>
                 <span className="text-sm font-semibold tabular-nums">
                   {isLoading || error ? '—' : '$' + formatUsdAmount(balance)}
                 </span>

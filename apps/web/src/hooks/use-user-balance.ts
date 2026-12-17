@@ -9,7 +9,7 @@ type BalancePayload = {
 
 export function useUserBalance() {
   const { fetch, isAuthenticated } = useApi();
-  const { data, error, isLoading } = useSWR<ApiResponse<BalancePayload>>(
+  const { data, error, isLoading, mutate } = useSWR<ApiResponse<BalancePayload>>(
     isAuthenticated ? '/api/user/balance' : null,
     (url: string) => fetch<ApiResponse<BalancePayload>>(url)
   );
@@ -19,6 +19,6 @@ export function useUserBalance() {
     history: data?.data?.history ?? [],
     isLoading,
     error,
+    refresh: () => void mutate().catch(() => undefined),
   };
 }
-
