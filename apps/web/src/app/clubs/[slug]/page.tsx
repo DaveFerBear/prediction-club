@@ -1,42 +1,28 @@
 'use client';
 
 import Link from 'next/link';
-import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
+import type { CSSProperties } from 'react';
 import { formatUsdAmount } from '@prediction-club/shared';
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
-import { useSWRConfig } from 'swr';
+import { Button, Card, CardContent, Skeleton } from '@prediction-club/ui';
 import {
-  useApi,
-  useApproveApplication,
-  useApplyToClub,
-  useClubBalance,
+  ApiError,
+  useAppSession,
   useClub,
+  useClubBalance,
   useClubSetupStatus,
   useClubApplications,
   usePredictionRounds,
+  useReviewApplication,
 } from '@/hooks';
-import {
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Badge,
-  Avatar,
-  AvatarFallback,
-  Input,
-} from '@prediction-club/ui';
-import { CheckCircle2 } from 'lucide-react';
 import { Header } from '@/components/header';
-import { ClubSetupChecklist } from '@/components/club-setup-checklist';
-import { ClubDepositPopover } from '@/components/club-deposit-popover';
-import { CopyableAddress } from '@/components/copyable-address';
-import { ClubActionPanel } from '@/components/club/ClubActionPanel';
+import { ClubJoinPanel } from '@/components/club/ClubJoinPanel';
+import { ClubMemberActions } from '@/components/club/ClubMemberActions';
 import { ClubExposureChart } from '@/components/club/ClubExposureChart';
 import { AdminConsoleSection } from '@/components/club/AdminConsoleSection';
 import { ClubHeroPanel } from '@/components/club/ClubHeroPanel';
 import { ClubMetricsPanel } from '@/components/club/ClubMetricsPanel';
+import { ClubRoster } from '@/components/club/ClubRoster';
+import { ClubSettings } from '@/components/club/ClubSettings';
 import { ClubTreasuryCard } from '@/components/club/ClubTreasuryCard';
 import { PredictionRoundListItem } from '@/components/club/PredictionRoundListItem';
 
@@ -50,170 +36,61 @@ const clubPageVars = {
   '--club-danger': '#b91c1c',
 } as CSSProperties;
 
-export default function ClubPublicPage({ params }: { params: { slug: string } }) {
-  const { fetch: apiFetch, user } = useApi();
-  const { mutate } = useSWRConfig();
-
-  const { club, isLoading: clubLoading, error: clubError } = useClub(params.slug);
-  const {
-    predictionRounds,
-    isLoading: roundsLoading,
-    error: roundsError,
-  } = usePredictionRounds(params.slug);
-
-  const { history: clubHistory, isLoading: balanceLoading } = useClubBalance(params.slug);
-
-  const loading = clubLoading || roundsLoading;
-  const error = clubError || roundsError;
-
-  const performance = club?.performance ?? null;
-  const hasActivity = performance?.hasWindowActivity ?? false;
-
-  const perfLoading = false;
-
-  const members = club?.members ?? [];
-  const activePredictionRounds = predictionRounds.filter(
-    (round) =>
-      round.status === 'COMMITTED' || round.status === 'PENDING' || round.status === 'RESOLVED'
+export default function ClubPublicPage({ params: { slug } }: { params: { slug: string } }) {
+  const { user, isLoading: sessionLoading } = useAppSession();
+  const detail = useClub(slug);
+  const { club, error } = detail;
+  const rounds = usePredictionRounds(club?.slug);
+  const balances = useClubBalance(club?.slug);
+  const membership = club?.members.find((member) => member.user.id === user?.id);
+  const isAdmin = membership?.role === 'ADMIN';
+  const setup = useClubSetupStatus({ slug, isMember: !!membership });
+  const requests = useClubApplications(isAdmin ? slug : undefined);
+  const review = useReviewApplication(slug);
+  const join = (privateLink = false) => (
+    <ClubJoinPanel
+      key={slug + user?.id}
+      slug={slug}
+      privateLink={privateLink}
+      applicationStatus={detail.applicationStatus}
+      statusLoading={detail.statusLoading}
+      statusError={detail.statusError}
+      refresh={detail.refresh}
+    />
   );
 
-  const membership = members.find((member) => member.user.id === user?.id);
-  const isAdmin = membership?.role === 'ADMIN';
-  const isMember = !!membership;
-  const setup = useClubSetupStatus({
-    slug: params.slug,
-    isMember,
-  });
-
-  const membershipLabel = isMember ? (isAdmin ? 'Admin member' : 'Member') : null;
-
-  const activeVolumeText = `$${formatUsdAmount(club?.activeCommittedVolume ?? '0')}`;
-
-  const returnPct = perfLoading || !hasActivity ? null : (performance?.simpleReturn ?? 0) * 100;
-
-  const returnTone =
-    returnPct == null
-      ? 'neutral'
-      : returnPct > 0.05
-        ? 'up'
-        : returnPct < -0.05
-          ? 'down'
-          : 'neutral';
-
-  const [clubName, setClubName] = useState('');
-  const [clubDescription, setClubDescription] = useState('');
-  const [clubPublic, setClubPublic] = useState(false);
-  const [savingClub, setSavingClub] = useState(false);
-  const [clubSaveError, setClubSaveError] = useState<string | null>(null);
-  const [clubSaveSuccess, setClubSaveSuccess] = useState<string | null>(null);
-
-  const [applyMessage, setApplyMessage] = useState('');
-  const [applySuccess, setApplySuccess] = useState<string | null>(null);
-  const [applyError, setApplyError] = useState<string | null>(null);
-
-  const {
-    applications,
-    isLoading: appsLoading,
-    error: appsError,
-  } = useClubApplications(isAdmin ? params.slug : undefined, 'PENDING');
-
-  const { approve, approvingId } = useApproveApplication(params.slug);
-  const { apply, isApplying, isAuthenticated: isUserAuthenticated } = useApplyToClub(params.slug);
-
-  useEffect(() => {
-    if (!club) return;
-    setClubName(club.name);
-    setClubDescription(club.description ?? '');
-    setClubPublic(club.isPublic);
-  }, [club]);
-
-  const nextSetupAction = useMemo(() => {
-    const nextIncomplete = setup.steps.find((step) => step.status !== 'complete');
-    if (!nextIncomplete) return 'Ready for autonomous execution.';
-    return `Next required step: ${nextIncomplete.label}.`;
-  }, [setup.steps]);
-
-  const handleSaveClub = async (event: FormEvent) => {
-    event.preventDefault();
-    setSavingClub(true);
-    setClubSaveError(null);
-    setClubSaveSuccess(null);
-    try {
-      const response = await apiFetch<{ success: boolean }>(`/api/clubs/${params.slug}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          name: clubName.trim(),
-          description: clubDescription.trim() || null,
-          isPublic: clubPublic,
-        }),
-      });
-      if (response.success) {
-        setClubSaveSuccess('Club updated');
-        await mutate(`/api/clubs/${params.slug}`);
-      }
-    } catch (err) {
-      setClubSaveError(err instanceof Error ? err.message : 'Failed to update club');
-    } finally {
-      setSavingClub(false);
-    }
-  };
-
-  const handleApply = async () => {
-    setApplyError(null);
-    setApplySuccess(null);
-    if (!isUserAuthenticated) {
-      setApplyError('Sign in to apply.');
-      return;
-    }
-
-    try {
-      await apply(applyMessage.trim() || undefined);
-      setApplySuccess('Application submitted.');
-      setApplyMessage('');
-    } catch (err) {
-      setApplyError(err instanceof Error ? err.message : 'Failed to submit application.');
-    }
-  };
-
-  if (loading) {
+  if (sessionLoading || detail.isLoading) {
     return (
       <div className="min-h-screen bg-background">
         <Header />
-        <main className="container py-8">
-          <div className="text-muted-foreground">Loading club...</div>
+        <main aria-busy="true" aria-label="Loading club" className="container space-y-6 py-8">
+          <Skeleton className="h-72 rounded-2xl" />
+          <Skeleton className="h-28 rounded-2xl" />
+          <Skeleton className="h-48 rounded-2xl" />
         </main>
       </div>
     );
   }
 
-  if (error || !club) {
+  if (!club || error) {
+    const masked = error instanceof ApiError && error.status === 404;
     return (
       <div className="min-h-screen bg-background">
         <Header />
-        <main className="container py-8">
-          <Card>
-            <CardContent className="py-8 text-center">
-              <p className="text-muted-foreground">{error?.message || 'Club not found'}</p>
-              {clubError?.status === 404 && (
-                <div className="mx-auto mt-4 max-w-sm space-y-2">
-                  <p className="text-sm">If someone shared a private club link, request access.</p>
-                  {isUserAuthenticated ? (
-                    <Button onClick={handleApply} disabled={isApplying || !!applySuccess}>
-                      {applySuccess || (isApplying ? 'Requesting…' : 'Request access')}
-                    </Button>
-                  ) : (
-                    <Button asChild>
-                      <Link href="/profile">Sign in to request access</Link>
-                    </Button>
-                  )}
-                  {applyError && <p className="text-sm text-destructive">{applyError}</p>}
-                </div>
-              )}
-              <Link href="/clubs" className="mt-4 inline-block">
-                <Button variant="outline">Find a club</Button>
-              </Link>
-            </CardContent>
-          </Card>
+        <main className="container max-w-lg space-y-4 py-12 text-center">
+          {masked ? (
+            join(true)
+          ) : (
+            <>
+              <p role="alert">Couldn’t load this club.</p>
+              <Button onClick={detail.refresh}>Try again</Button>
+            </>
+          )}
+          <div>
+            <Button asChild variant="outline">
+              <Link href="/clubs">Explore clubs</Link>
+            </Button>
+          </div>
         </main>
       </div>
     );
@@ -222,277 +99,92 @@ export default function ClubPublicPage({ params }: { params: { slug: string } })
   return (
     <div className="min-h-screen bg-background">
       <Header />
-
       <main className="container space-y-8 py-8" style={clubPageVars}>
         <ClubHeroPanel
           clubName={club.name}
-          description={club.description || 'No description'}
+          description={club.description ?? ''}
           isPublic={club.isPublic}
-          membershipLabel={membershipLabel}
+          aiModel={club.aiModel ?? null}
+          membershipLabel={membership ? (isAdmin ? 'Admin' : 'Member') : null}
           descriptionContent={
-            <ClubExposureChart
-              history={clubHistory}
-              isLoading={balanceLoading}
-              createdAt={club.createdAt}
-            />
+            balances.error ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                Exposure history is unavailable.{' '}
+                <Button variant="ghost" size="sm" onClick={balances.refresh}>
+                  Try again
+                </Button>
+              </p>
+            ) : (
+              <ClubExposureChart
+                history={balances.history}
+                isLoading={balances.isLoading}
+                createdAt={club.createdAt}
+              />
+            )
           }
           actionPanel={
-            isMember && !newOrdersEnabled ? (
-              <ClubActionPanel
-                title="Settlement only"
-                description={ordersPausedMessage}
-                primaryAction={
-                  <Button asChild variant="outline" className="w-full">
-                    <a href="#club-treasury">View club treasury</a>
-                  </Button>
-                }
-              />
-            ) : isMember ? (
-              <ClubActionPanel
-                title="Next action"
-                description="Use your club treasury to participate in autonomous trading rounds."
-                helperText={
-                  setup.ready
-                    ? 'Treasury is funded and ready for autonomous execution.'
-                    : 'Complete setup and funding to become trading-ready.'
-                }
-                primaryAction={
-                  isAdmin ? (
-                    <Link href={`/clubs/${club.slug}/predict`} className="block">
-                      <Button className="w-full">Make prediction</Button>
-                    </Link>
-                  ) : (
-                    <ClubDepositPopover
-                      slug={params.slug}
-                      walletAddress={setup.wallet?.walletAddress ?? null}
-                      canDeposit={setup.authenticated && setup.wallet?.automationReady === true}
-                      triggerLabel="Deposit into club"
-                      triggerVariant="default"
-                      triggerSize="default"
-                      triggerClassName="w-full justify-center"
-                    />
-                  )
-                }
-                secondaryAction={
-                  isAdmin ? (
-                    <ClubDepositPopover
-                      slug={params.slug}
-                      walletAddress={setup.wallet?.walletAddress ?? null}
-                      canDeposit={setup.authenticated && setup.wallet?.automationReady === true}
-                      triggerLabel="Deposit into club"
-                      triggerVariant="outline"
-                      triggerSize="sm"
-                      triggerClassName="w-full justify-center"
-                    />
-                  ) : undefined
-                }
-              />
-            ) : (
-              <ClubActionPanel
-                title="Join this club"
-                description="Apply to join this club and start participating in rounds."
-                primaryAction={
-                  <Button
-                    type="button"
-                    onClick={handleApply}
-                    disabled={isApplying}
-                    className="w-full"
-                  >
-                    {isApplying ? 'Submitting...' : 'Apply to Join'}
-                  </Button>
-                }
-              >
-                <Input
-                  value={applyMessage}
-                  onChange={(e) => setApplyMessage(e.target.value)}
-                  placeholder="Message (optional)"
-                  className="h-9 bg-muted text-sm"
-                />
-                {!isUserAuthenticated ? (
-                  <p className="text-xs text-muted-foreground">Sign in to apply.</p>
-                ) : null}
-                {applySuccess ? <p className="text-xs text-emerald-600">{applySuccess}</p> : null}
-                {applyError ? <p className="text-xs text-destructive">{applyError}</p> : null}
-              </ClubActionPanel>
-            )
+            membership ? <ClubMemberActions slug={slug} isAdmin={isAdmin} setup={setup} /> : join()
           }
         />
 
-        {isMember ? (
-          <section
-            id="club-treasury"
-            className={newOrdersEnabled ? 'grid gap-4 lg:grid-cols-2' : 'scroll-mt-20'}
-          >
-            {newOrdersEnabled && (
-              <Card className="h-full border-[color:var(--club-border-soft)] shadow-sm">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-3">
-                    <span>Your Club Setup</span>
-                    {setup.ready ? (
-                      <CheckCircle2
-                        className="h-7 w-7 text-[color:var(--club-success)]"
-                        aria-label="Setup complete"
-                      />
-                    ) : null}
-                  </CardTitle>
-                  <CardDescription>
-                    Complete this checklist to enable autonomous trading.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <p className="rounded-lg border border-[color:var(--club-border-soft)] bg-white px-3 py-2 text-sm font-medium text-[color:var(--club-text-primary)]">
-                    {nextSetupAction}
-                  </p>
-                  <ClubSetupChecklist steps={setup.steps} />
-                </CardContent>
-              </Card>
-            )}
-
-            <ClubTreasuryCard
-              wallet={setup.wallet}
-              onInitWallet={setup.initWallet}
-              redemption={setup.redemption}
-              onRefreshWallet={setup.refreshWallet}
-              slug={params.slug}
-              walletInitializing={setup.walletInitializing}
-              walletInitError={setup.walletInitError}
-            />
+        {membership && (
+          <section id="club-treasury" className="scroll-mt-24">
+            <ClubTreasuryCard slug={slug} setup={setup} />
           </section>
-        ) : null}
+        )}
 
         <ClubMetricsPanel
-          activeVolumeText={activeVolumeText}
-          returnPct={returnPct}
-          perfLoading={perfLoading}
-          hasActivity={hasActivity}
-          returnTone={returnTone}
+          activeVolumeText={`$${formatUsdAmount(club.activeCommittedVolume)}`}
+          returnPct={
+            club.performance?.hasWindowActivity ? club.performance.simpleReturn * 100 : null
+          }
           membersCount={club._count.members}
-          activePredictionsCount={activePredictionRounds.length}
+          activePredictionsCount={club.activePredictionCount}
           totalPredictionsCount={club._count.predictionRounds}
         />
 
         <div className="grid gap-8 lg:grid-cols-3">
-          <div className="min-w-0 space-y-6 lg:col-span-2">
-            <section>
-              <h2 className="mb-4 text-2xl font-semibold text-[color:var(--club-text-primary)]">
-                Predictions
-              </h2>
-              {predictionRounds.length === 0 ? (
-                <Card className="border-[color:var(--club-border-soft)] shadow-sm">
-                  <CardContent className="py-10 text-center">
-                    <div className="text-4xl">📈</div>
-                    <p className="mt-3 text-muted-foreground">No predictions yet</p>
-                    {isAdmin && newOrdersEnabled ? (
-                      <Link href={`/clubs/${club.slug}/predict`} className="mt-4 inline-block">
-                        <Button size="sm">Make first prediction</Button>
-                      </Link>
-                    ) : null}
-                  </CardContent>
-                </Card>
-              ) : (
-                <div className="space-y-4">
-                  {predictionRounds.map((predictionRound) => (
-                    <PredictionRoundListItem key={predictionRound.id} round={predictionRound} />
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-
-          <section>
+          <section className="min-w-0 lg:col-span-2">
             <h2 className="mb-4 text-2xl font-semibold text-[color:var(--club-text-primary)]">
-              Members
+              Predictions
             </h2>
-            <Card className="border-[color:var(--club-border-soft)] bg-white shadow-sm">
-              <CardContent className="py-4">
-                {club.members.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No members yet</p>
-                ) : (
-                  <div className="space-y-4">
-                    {club.members.map((member, index) => (
-                      <div key={member.user.id} className="flex items-center gap-3">
-                        <Avatar className="h-8 w-8">
-                          <AvatarFallback>
-                            {member.user.walletAddress?.slice(2, 4).toUpperCase() ?? index + 1}
-                          </AvatarFallback>
-                        </Avatar>
-
-                        <div className="min-w-0 flex-1">
-                          {member.user.walletAddress ? (
-                            <CopyableAddress address={member.user.walletAddress} variant="compact" />
-                          ) : (
-                            <span className="text-sm">Member {index + 1}</span>
-                          )}
-                        </div>
-
-                        {member.role === 'ADMIN' ? (
-                          <Badge variant="outline" className="text-xs">
-                            Admin
-                          </Badge>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </section>
-        </div>
-
-        {isAdmin ? (
-          <AdminConsoleSection
-            applications={applications}
-            appsLoading={appsLoading}
-            appsError={appsError ?? undefined}
-            approvingId={approvingId}
-            onApprove={approve}
-            settingsPanel={
-              <Card className="border-[color:var(--club-border-soft)] bg-white shadow-sm">
-                <CardHeader>
-                  <CardTitle>Edit Club Details</CardTitle>
-                  <CardDescription>Update name, description, and visibility.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleSaveClub} className="space-y-4">
-                    {clubSaveError ? (
-                      <p className="text-sm text-destructive">{clubSaveError}</p>
-                    ) : null}
-                    {clubSaveSuccess ? (
-                      <p className="text-sm text-green-600">{clubSaveSuccess}</p>
-                    ) : null}
-
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Club name</label>
-                      <Input value={clubName} onChange={(e) => setClubName(e.target.value)} />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Description</label>
-                      <Input
-                        value={clubDescription}
-                        onChange={(e) => setClubDescription(e.target.value)}
-                        placeholder="Describe your club"
-                      />
-                    </div>
-
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={clubPublic}
-                        onChange={(e) => setClubPublic(e.target.checked)}
-                      />
-                      Make club public
-                    </label>
-
-                    <Button type="submit" disabled={savingClub}>
-                      {savingClub ? 'Saving...' : 'Save changes'}
-                    </Button>
-                  </form>
+            {rounds.isLoading ? (
+              <Skeleton aria-busy="true" className="h-52" />
+            ) : rounds.error ? (
+              <div role="alert" className="space-y-3">
+                <p>Couldn’t load predictions.</p>
+                <Button onClick={rounds.refresh} variant="outline">
+                  Try again
+                </Button>
+              </div>
+            ) : !rounds.predictionRounds.length ? (
+              <Card>
+                <CardContent className="py-10 text-center text-muted-foreground">
+                  No predictions yet
                 </CardContent>
               </Card>
-            }
+            ) : (
+              <div className="space-y-4">
+                {rounds.predictionRounds.map((round) => (
+                  <PredictionRoundListItem key={round.id} round={round} />
+                ))}
+              </div>
+            )}
+          </section>
+          <ClubRoster members={club.members} viewer={user?.id} />
+        </div>
+        {isAdmin && (
+          <AdminConsoleSection
+            applications={requests.applications}
+            appsLoading={requests.isLoading}
+            appsError={requests.error}
+            onRetry={requests.refresh}
+            reviewingId={review.reviewingId}
+            onReview={review.review}
+            reviewError={review.error}
+            settingsPanel={<ClubSettings club={club} key={club.id} />}
           />
-        ) : null}
+        )}
       </main>
     </div>
   );

@@ -9,9 +9,6 @@ type ReturnTone = 'up' | 'down' | 'neutral';
 type ClubMetricsPanelProps = {
   activeVolumeText: string;
   returnPct: number | null;
-  perfLoading: boolean;
-  hasActivity: boolean;
-  returnTone: ReturnTone;
   membersCount: number;
   activePredictionsCount: number;
   totalPredictionsCount: number;
@@ -24,9 +21,8 @@ function MetricCard(props: {
   icon: ReactNode;
   emphasized?: boolean;
   tone?: ReturnTone;
-  footer?: ReactNode;
 }) {
-  const { label, helper, value, icon, emphasized = false, tone = 'neutral', footer } = props;
+  const { label, helper, value, icon, emphasized = false, tone = 'neutral' } = props;
 
   const toneClass =
     tone === 'up'
@@ -48,11 +44,15 @@ function MetricCard(props: {
         {icon}
         <span>{label}</span>
       </div>
-      <div className={['mt-2 font-semibold tabular-nums text-[color:var(--club-text-primary)]', emphasized ? 'text-4xl leading-none' : 'text-3xl leading-none'].join(' ')}>
+      <div
+        className={[
+          'mt-2 font-semibold tabular-nums text-[color:var(--club-text-primary)]',
+          emphasized ? 'text-4xl leading-none' : 'text-3xl leading-none',
+        ].join(' ')}
+      >
         {value}
       </div>
       <div className="mt-2 text-xs text-muted-foreground">{helper}</div>
-      {footer ? <div className="mt-3 text-xs">{footer}</div> : null}
     </Card>
   );
 }
@@ -61,67 +61,57 @@ export function ClubMetricsPanel(props: ClubMetricsPanelProps) {
   const {
     activeVolumeText,
     returnPct,
-    perfLoading,
-    hasActivity,
-    returnTone,
     membersCount,
     activePredictionsCount,
     totalPredictionsCount,
   } = props;
 
+  const returnTone =
+    returnPct == null || Math.abs(returnPct) < 0.05 ? 'neutral' : returnPct > 0 ? 'up' : 'down';
   const ReturnIcon =
     returnTone === 'up' ? TrendingUp : returnTone === 'down' ? TrendingDown : Activity;
-
-  const returnFooterClass =
-    returnTone === 'up'
-      ? 'text-[color:var(--club-success)]'
-      : returnTone === 'down'
-        ? 'text-[color:var(--club-danger)]'
-        : 'text-[color:var(--club-text-secondary)]';
 
   return (
     <section className="mb-8 rounded-2xl border border-[color:var(--club-border-soft)] bg-[#f8fafc] p-4 md:p-5">
       <div className="grid gap-3 md:grid-cols-2">
         <MetricCard
-          label="USD in active rounds"
-          helper="Committed capital"
+          label="In play"
+          helper="Club stakes in open predictions"
           value={<span>{activeVolumeText}</span>}
           icon={<Sigma className="h-4 w-4" />}
           emphasized
         />
         <MetricCard
-          label="30d return"
-          helper="Rolling performance"
+          label="30-day return"
+          helper={
+            returnPct == null ? 'No activity in this period' : 'Includes open and settled picks'
+          }
           value={
-            perfLoading ? (
-              '—'
-            ) : !hasActivity || returnPct == null ? (
+            returnPct == null ? (
               <span className="text-muted-foreground">—</span>
             ) : (
-              <span>{returnPct.toFixed(1)}%</span>
+              <span>
+                {returnPct > 0 ? '+' : ''}
+                {returnPct.toFixed(1)}%
+              </span>
             )
           }
           icon={<ReturnIcon className="h-4 w-4" />}
           emphasized
           tone={returnTone}
-          footer={
-            <span className={returnFooterClass}>
-              {returnTone === 'up' ? 'Up 30d' : returnTone === 'down' ? 'Down 30d' : 'Flat (30d)'}
-            </span>
-          }
         />
       </div>
 
       <div className="mt-3 grid gap-3 md:grid-cols-3">
         <MetricCard
           label="Members"
-          helper="Active participants"
+          helper="Active members"
           value={membersCount}
           icon={<Users className="h-4 w-4" />}
         />
         <MetricCard
-          label="Active predictions"
-          helper="Open rounds"
+          label="Open predictions"
+          helper="Includes orders being placed and awaiting settlement"
           value={activePredictionsCount}
           icon={<Layers className="h-4 w-4" />}
         />

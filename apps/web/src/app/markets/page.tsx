@@ -2,7 +2,7 @@
 
 import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   Badge,
   Button,
@@ -14,6 +14,7 @@ import {
   Input,
   Skeleton,
 } from '@prediction-club/ui';
+import { ClubListError } from '@/components/club-list-error';
 import { Header } from '@/components/header';
 import { MarketCard } from '@/components/markets/market-card';
 import { MarketDetailsPanel } from '@/components/markets/market-details-panel';
@@ -33,28 +34,11 @@ function buildPredictHref(clubSlug: string, market: MarketItem) {
 export default function MarketsPage() {
   const { query, setQuery, submitSearch, clearSearch, submittedQuery, markets, isLoading, error } =
     useMarketsCatalog();
-  const { clubs, isLoading: isClubsLoading } = useClubs();
+  const { clubs, isLoading: isClubsLoading, error: clubsError, refresh: retryClubs } = useClubs();
   const [selectedMarketId, setSelectedMarketId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (markets.length === 0) {
-      setSelectedMarketId(null);
-      return;
-    }
-
-    const hasSelection = selectedMarketId
-      ? markets.some((item) => getMarketIdentifier(item) === selectedMarketId)
-      : false;
-
-    if (!hasSelection) {
-      setSelectedMarketId(getMarketIdentifier(markets[0]));
-    }
-  }, [markets, selectedMarketId]);
-
-  const selectedMarket = useMemo(
-    () => markets.find((item) => getMarketIdentifier(item) === selectedMarketId) ?? null,
-    [markets, selectedMarketId]
-  );
+  const selectedMarket =
+    markets.find((item) => getMarketIdentifier(item) === selectedMarketId) ?? markets[0] ?? null;
 
   return (
     <div className="min-h-screen bg-background">
@@ -140,7 +124,7 @@ export default function MarketsPage() {
                     <MarketCard
                       key={marketId}
                       market={market}
-                      selected={marketId === selectedMarketId}
+                      selected={market === selectedMarket}
                       onSelect={(item) => setSelectedMarketId(getMarketIdentifier(item))}
                     />
                   );
@@ -159,58 +143,62 @@ export default function MarketsPage() {
               />
             )}
 
-            {!newOrdersEnabled ? (
-              <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
-                {ordersPausedMessage}
-              </p>
-            ) : (
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-lg">Use in club</CardTitle>
-                  <CardDescription>
-                    Launch the prediction flow with this market pre-selected.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {!selectedMarket ? (
-                    <p className="text-sm text-muted-foreground">Choose a market first.</p>
-                  ) : isClubsLoading ? (
-                    <div className="space-y-2">
-                      <Skeleton className="h-14 w-full" />
-                      <Skeleton className="h-14 w-full" />
-                    </div>
-                  ) : clubs.length === 0 ? (
-                    <div className="space-y-3 rounded-md border border-dashed p-4">
-                      <p className="text-sm text-muted-foreground">
-                        You need a club before you can create a prediction.
-                      </p>
-                      <Button asChild>
-                        <Link href="/clubs">Create or join a club</Link>
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {clubs.slice(0, 6).map((club) => (
-                        <div
-                          key={club.id}
-                          className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium">{club.name}</p>
-                            <p className="truncate text-xs text-muted-foreground">{club.slug}</p>
-                          </div>
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-lg">Use in club</CardTitle>
+                <CardDescription>
+                  Choose a club to start a prediction on this market.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {!selectedMarket ? (
+                  <p className="text-sm text-muted-foreground">Choose a market first.</p>
+                ) : isClubsLoading ? (
+                  <div aria-busy="true" className="space-y-2">
+                    <Skeleton className="h-14 w-full" />
+                    <Skeleton className="h-14 w-full" />
+                  </div>
+                ) : clubsError ? (
+                  <ClubListError error={clubsError} retry={retryClubs} next="/markets" />
+                ) : clubs.length === 0 ? (
+                  <div className="space-y-3 rounded-md border border-dashed p-4">
+                    <p className="text-sm text-muted-foreground">
+                      You need a club before you can create a prediction.
+                    </p>
+                    <Button asChild>
+                      <Link href="/clubs">Create or join a club</Link>
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {clubs.slice(0, 6).map((club) => (
+                      <div
+                        key={club.id}
+                        className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{club.name}</p>
+                          <p className="truncate text-xs text-muted-foreground">{club.slug}</p>
+                        </div>
+                        {newOrdersEnabled ? (
                           <Button asChild size="sm">
                             <Link href={buildPredictHref(club.slug, selectedMarket)}>
                               Use in {club.name}
                             </Link>
                           </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            )}
+                        ) : (
+                          <span title={ordersPausedMessage}>
+                            <Button disabled size="sm" aria-describedby="orders-paused">
+                              Use in {club.name}
+                            </Button>
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
           </div>
         </section>
       </main>

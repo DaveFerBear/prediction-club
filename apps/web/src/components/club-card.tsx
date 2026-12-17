@@ -2,13 +2,20 @@
 
 import Link from 'next/link';
 import { formatUsdAmount } from '@prediction-club/shared';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@prediction-club/ui';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Skeleton,
+} from '@prediction-club/ui';
 import type { ClubListItem } from '@/hooks';
+import { AiBadge } from '@/components/ai-badge';
 import { Minus, TrendingDown, TrendingUp } from 'lucide-react';
 
 type ClubCardProps = {
   club: ClubListItem;
-  statsLabel: 'members' | 'predictions';
 };
 
 function getInitials(name: string) {
@@ -22,7 +29,7 @@ function perfUI(perf?: ClubListItem['performance']) {
   if (!perf || !perf.hasWindowActivity) {
     return {
       icon: Minus,
-      label: 'No activity',
+      label: perf ? 'No activity' : '—',
       className: 'text-muted-foreground',
     };
   }
@@ -50,6 +57,16 @@ function perfUI(perf?: ClubListItem['performance']) {
     label: `${value.toFixed(1)}%`,
     className: 'text-muted-foreground',
   };
+}
+
+export function ClubCardSkeletons({ count = 6 }: { count?: number }) {
+  return (
+    <div aria-busy="true" className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+      {Array.from({ length: count }, (_, i) => (
+        <Skeleton key={i} className="h-40 rounded-xl" />
+      ))}
+    </div>
+  );
 }
 
 export function ClubCard({ club }: ClubCardProps) {
@@ -91,10 +108,9 @@ export function ClubCard({ club }: ClubCardProps) {
 
               {/* Inline metadata */}
               <CardDescription className="truncate">
-                /{club.slug}
-                <span className="mx-1 text-muted-foreground/50">•</span>
-                <span>{members} members</span>
+                {members} {members === 1 ? 'member' : 'members'}
               </CardDescription>
+              {club.aiModel ? <AiBadge model={club.aiModel} /> : null}
             </div>
           </div>
         </CardHeader>
@@ -118,14 +134,13 @@ export function ClubCard({ club }: ClubCardProps) {
             >
               <PerfIcon className="h-4 w-4" />
               {perf.label}
-              <span className="text-xs text-muted-foreground ml-1">(30d)</span>
             </div>
           </div>
 
           {/* tiny label row */}
           <div className="mt-1 flex justify-between text-xs text-muted-foreground">
-            <span>Active volume</span>
-            <span>Return</span>
+            <span>In play</span>
+            <span>30-day return</span>
           </div>
         </CardContent>
       </Card>

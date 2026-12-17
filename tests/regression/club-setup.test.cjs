@@ -1,0 +1,123 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { clubSetupStatus } = require('@/lib/club-setup');
+const { predictionLabel } = require('@/lib/prediction-labels');
+
+const ready = {
+  id: 'wallet',
+  provisioningStatus: 'READY',
+  walletAddress: '0x' + '12'.repeat(20),
+  automationReady: true,
+  pUsdBalance: '1369862',
+  balance: '1390275',
+};
+
+test('unavailable, disabled and provisioning wallets never request fresh trading permission', () => {
+  for (const [status, state] of [
+    ['loading', { wallet: null, isLoading: true }],
+    ['unavailable', { wallet: null, error: new Error('wallet read failed') }],
+    ['unavailable', { wallet: ready, error: new Error('stale data') }],
+    ['disabled', { wallet: { ...ready, isDisabled: true } }],
+    ['provisioning', { wallet: null, isInitializing: true }],
+    ['provisioning', { wallet: { provisioningStatus: 'PROVISIONING' } }],
+    ['unavailable', { wallet: { ...ready, walletAddress: null } }],
+  ])
+    assert.equal(clubSetupStatus(state, true), status);
+  for (const pUsdBalance of [undefined, null, '', 'bad', '-1', '1.3']) {
+    const wallet = { ...ready, automationReady: false, pUsdBalance };
+    assert.equal(clubSetupStatus({ wallet }, true), 'unavailable');
+  }
+});
+
+test('approval, setup retry and funding prompts respect the trading switch and the pUSD threshold', () => {
+  assert.equal(clubSetupStatus({ wallet: null }, true), 'approval');
+  assert.equal(clubSetupStatus({ wallet: { ...ready, automationReady: false } }, true), 'approval');
+  assert.equal(
+    clubSetupStatus({ wallet: null, initError: new Error('initialization failed') }, true),
+    'retry'
+  );
+  assert.equal(clubSetupStatus({ wallet: { provisioningStatus: 'FAILED' } }, true), 'retry');
+  for (const wallet of [
+    null,
+    ready,
+    { ...ready, automationReady: false },
+    { provisioningStatus: 'FAILED' },
+  ])
+    assert.equal(clubSetupStatus({ wallet }, false), 'paused');
+
+  // The mixed ledger is above the minimum, but only pUSD counts for new orders.
+  assert.equal(clubSetupStatus({ wallet: { ...ready, pUsdBalance: '999999' } }, true), 'fund');
+  assert.equal(clubSetupStatus({ wallet: { ...ready, pUsdBalance: '1000000' } }, true), 'ready');
+});
+
+test('pending orders, pending results and cancelled orders have distinct labels', () => {
+  const round = { marketEndAt: '2026-01-01T00:00:00.000Z' };
+  const now = Date.parse(round.marketEndAt);
+  const label = (status, when = now) => predictionLabel({ ...round, status }, when).text;
+  assert.equal(label('PENDING'), 'Order pending');
+  assert.equal(label('COMMITTED', now - 1), 'Live');
+  assert.equal(label('COMMITTED'), 'Awaiting result');
+  assert.equal(label('CANCELLED'), 'Cancelled');
+  assert.equal(label('UNKNOWN'), 'Status unavailable');
+});
+
+test('resolved losses and unknown results never promise a payout', () => {
+  const label = (status, outcome) =>
+    predictionLabel({ status, outcome, targetOutcome: ' Yes ' }).text;
+  assert.equal(label('RESOLVED', 'yes'), 'Won · payout pending');
+  assert.equal(label('RESOLVED', 'No'), 'Lost · settlement pending');
+  assert.equal(label('RESOLVED', null), 'Settlement pending');
+  assert.equal(label('SETTLED', 'YES'), 'Won');
+  assert.equal(label('SETTLED', 'no'), 'Lost');
+  assert.equal(label('SETTLED', null), 'Settled');
+});
+
+// tsx runs these components with the classic JSX runtime in Node.
+const React = require('react');
+global.React = React;
+const { renderToStaticMarkup } = require('react-dom/server');
+const { AppSessionContext } = require('@/hooks/use-app-session');
+const { ClubTreasuryCard } = require('@/components/club/ClubTreasuryCard');
+const account = { authenticated: true, user: { id: 'viewer' } };
+function treasury(status, wallet = ready, approved = false) {
+  return renderToStaticMarkup(
+    React.createElement(
+      AppSessionContext.Provider,
+      { value: account },
+      React.createElement(ClubTreasuryCard, {
+        slug: 'fixture',
+        setup: { status, wallet, redemption: { approved } },
+      })
+    )
+  );
+}
+
+test('treasury keeps withdrawal and refresh available when new orders pause, and separates holdings from the ledger', () => {
+  for (const status of ['ready', 'fund', 'approval', 'paused']) {
+    const markup = treasury(status);
+    assert.match(markup, /1\.369862 pUSD/);
+    assert.match(markup, /<details>?.*?ledger including legacy USDC\.e · \$1\.39.*?<\/details>/);
+    assert.doesNotMatch(markup, /Available|Withdrawals open soon/);
+    assert.match(markup, />Withdraw<\/button>/);
+    assert.match(markup, />Refresh<\/button>/);
+    assert.equal(markup.includes('>Add money</button>'), status === 'ready');
+  }
+  const disabled = treasury('disabled', { ...ready, isDisabled: true });
+  assert.doesNotMatch(disabled, />Withdraw<\/button>|>Add money<\/button>/);
+});
+
+test('payout consent shows the lasting scope before the action and preserves verification failures', () => {
+  const wallet = { ...ready, redemptionApproval: { title: 'Club pick', roundId: 'round' } };
+  const markup = treasury('approval', wallet);
+  const visible = markup.replace(/<details.*?<\/details>/g, '');
+  assert.match(
+    visible,
+    /move all outcome tokens .*until you revoke permission.*Approve redemption/
+  );
+  assert.match(visible, /doesn’t allow pUSD spending/);
+  assert.match(treasury('paused', wallet, true), /Waiting for settlement/);
+  const unavailable = treasury('unavailable', { ...ready, redemptionApproval: 'unavailable' });
+  assert.match(unavailable, /Refresh to try again/);
+  assert.doesNotMatch(unavailable, /Approve redemption|1\.369862/);
+});

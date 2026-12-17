@@ -2,18 +2,28 @@
 
 import type { ReactNode } from 'react';
 import { Badge } from '@prediction-club/ui';
+import { AiBadge } from '@/components/ai-badge';
 
 type ClubHeroPanelProps = {
   clubName: string;
   description: string;
   isPublic: boolean;
+  aiModel: string | null;
   membershipLabel?: string | null;
   descriptionContent?: ReactNode;
   actionPanel: ReactNode;
 };
 
 export function ClubHeroPanel(props: ClubHeroPanelProps) {
-  const { clubName, description, isPublic, membershipLabel, descriptionContent, actionPanel } = props;
+  const {
+    clubName,
+    description,
+    isPublic,
+    aiModel,
+    membershipLabel,
+    descriptionContent,
+    actionPanel,
+  } = props;
 
   return (
     <section
@@ -30,6 +40,7 @@ export function ClubHeroPanel(props: ClubHeroPanelProps) {
               {clubName}
             </h1>
             <Badge variant="secondary">{isPublic ? 'Public' : 'Private'}</Badge>
+            {aiModel ? <AiBadge model={aiModel} /> : null}
             {membershipLabel ? <Badge variant="outline">{membershipLabel}</Badge> : null}
           </div>
           <p className="mt-3 max-w-3xl text-sm leading-6 text-[color:var(--club-text-secondary)] md:text-base">

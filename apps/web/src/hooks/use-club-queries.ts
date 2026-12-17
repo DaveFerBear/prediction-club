@@ -1,11 +1,14 @@
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import useSWRMutation from 'swr/mutation';
-import { useSWRConfig } from 'swr';
 import { useState } from 'react';
-import { useApi } from './use-api';
+import { ApiError, useApi } from './use-api';
 import type { ApiResponse } from '@prediction-club/shared';
 
+type ApplicationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export const ownApplicationKey = (slug: string) => `/api/clubs/${slug}/applications/me`;
+
 export interface ClubListItem {
+  aiModel?: string | null;
   id: string;
   name: string;
   slug: string;
@@ -30,6 +33,9 @@ export interface ClubListItem {
 }
 
 export interface ClubDetail {
+  activePredictionCount: number;
+  aiModel?: string | null;
+  viewerApplicationStatus: ApplicationStatus | null;
   id: string;
   name: string;
   slug: string;
@@ -53,6 +59,7 @@ export interface ClubDetail {
     user: {
       id: string;
       walletAddress: string | null;
+      displayName: string;
     };
   }>;
   predictionRounds: Array<{
@@ -139,152 +146,124 @@ const predictionRoundsKey = (slug?: string) => (slug ? `/api/clubs/${slug}/predi
 const applicationsKey = (slug?: string, status = 'PENDING') =>
   slug ? `/api/clubs/${slug}/applications?status=${status}` : null;
 
-export function useClubs() {
+function useClubList(url: string) {
   const { fetch } = useApi();
-  const { data, error, isLoading } = useSWR<ApiResponse<ClubsPayload>>(
-    '/api/clubs',
-    (url: string) => fetch<ApiResponse<ClubsPayload>>(url)
+  const query = useSWR<ApiResponse<ClubsPayload>, Error>(
+    url,
+    (key: string) => fetch<ApiResponse<ClubsPayload>>(key),
+    { shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 401) }
   );
-
-  if (data && !data.success) {
-    return {
-      clubs: [],
-      total: 0,
-      isLoading,
-      error: new Error(data.error?.message || 'Request failed'),
-    };
-  }
-
   return {
-    clubs: data?.data?.items ?? [],
-    total: data?.data?.total ?? 0,
-    isLoading,
-    error,
+    clubs: query.data?.data?.items ?? [],
+    total: query.data?.data?.total ?? 0,
+    isLoading: query.isLoading,
+    error: query.error,
+    refresh: () => void query.mutate().catch(() => undefined),
   };
+}
+
+export function useClubs() {
+  return useClubList('/api/clubs');
 }
 
 export function usePublicClubs() {
-  const { fetch } = useApi();
-  const { data, error, isLoading } = useSWR<ApiResponse<ClubsPayload>>(
-    '/api/clubs/public',
-    (url: string) => fetch<ApiResponse<ClubsPayload>>(url)
-  );
-
-  if (data && !data.success) {
-    return {
-      clubs: [],
-      total: 0,
-      isLoading,
-      error: new Error(data.error?.message || 'Request failed'),
-    };
-  }
-
-  return {
-    clubs: data?.data?.items ?? [],
-    total: data?.data?.total ?? 0,
-    isLoading,
-    error,
-  };
+  return useClubList('/api/clubs/public');
 }
 
 export function useClub(slug?: string) {
-  const { fetch } = useApi();
-  const { data, error, isLoading } = useSWR<ApiResponse<ClubDetail>>(clubKey(slug), (url: string) =>
-    fetch<ApiResponse<ClubDetail>>(url)
+  const { fetch, isAuthenticated } = useApi();
+  const detail = useSWR<ApiResponse<ClubDetail>, Error>(
+    clubKey(slug),
+    (url: string) => fetch<ApiResponse<ClubDetail>>(url),
+    { shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 404) }
   );
-
-  if (data && !data.success) {
-    return { club: null, isLoading, error: new Error(data.error?.message || 'Request failed') };
-  }
-
-  return { club: data?.data ?? null, isLoading, error };
+  const masked = detail.error instanceof ApiError && detail.error.status === 404;
+  const own = useSWR<ApiResponse<{ status: ApplicationStatus | null }>, Error>(
+    masked && isAuthenticated && slug ? ownApplicationKey(slug) : null,
+    (url: string) => fetch<ApiResponse<{ status: ApplicationStatus | null }>>(url)
+  );
+  const club = masked ? null : (detail.data?.data ?? null);
+  return {
+    club,
+    isLoading: detail.isLoading,
+    error: detail.error,
+    applicationStatus: masked
+      ? (own.data?.data?.status ?? null)
+      : (club?.viewerApplicationStatus ?? null),
+    statusLoading: own.isLoading,
+    statusError: own.error,
+    refresh: () => void Promise.allSettled([detail.mutate(), own.mutate()]),
+  };
 }
 
 export function usePredictionRounds(slug?: string) {
   const { fetch } = useApi();
-  const { data, error, isLoading } = useSWR<ApiResponse<PredictionRoundsPayload>>(
+  const query = useSWR<ApiResponse<PredictionRoundsPayload>, Error>(
     predictionRoundsKey(slug),
-    (url: string) => fetch<ApiResponse<PredictionRoundsPayload>>(url)
+    (url: string) => fetch<ApiResponse<PredictionRoundsPayload>>(url),
+    { shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 404) }
   );
-
-  if (data && !data.success) {
-    return {
-      predictionRounds: [],
-      isLoading,
-      error: new Error(data.error?.message || 'Request failed'),
-    };
-  }
-
   return {
-    predictionRounds: data?.data?.items ?? [],
-    isLoading,
-    error,
+    predictionRounds: query.error ? [] : (query.data?.data?.items ?? []),
+    isLoading: query.isLoading,
+    error: query.error,
+    refresh: () => void query.mutate().catch(() => undefined),
   };
 }
 
 export function useClubApplications(slug?: string, status = 'PENDING') {
   const { fetch } = useApi();
-  const { data, error, isLoading } = useSWR<ApiResponse<ApplicationsPayload>>(
+  const query = useSWR<ApiResponse<ApplicationsPayload>, Error>(
     applicationsKey(slug, status),
     (url: string) => fetch<ApiResponse<ApplicationsPayload>>(url)
   );
-
-  if (data && !data.success) {
-    return {
-      applications: [],
-      isLoading,
-      error: new Error(data.error?.message || 'Request failed'),
-    };
-  }
-
   return {
-    applications: data?.data?.items ?? [],
-    isLoading,
-    error,
+    applications: query.error ? [] : (query.data?.data?.items ?? []),
+    total: query.error ? 0 : (query.data?.data?.total ?? 0),
+    isLoading: query.isLoading,
+    error: query.error,
+    refresh: () => void query.mutate().catch(() => undefined),
   };
 }
 
-export function useApproveApplication(slug: string) {
+type Review = { applicationId: string; decision: 'approve' | 'decline' };
+
+export function useReviewApplication(slug: string) {
   const { fetch } = useApi();
   const { mutate } = useSWRConfig();
-  const [approvingId, setApprovingId] = useState<string | null>(null);
-
-  const mutation = useSWRMutation<ApiResponse<{ success: boolean }>, Error, string, string>(
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const mutation = useSWRMutation<ApiResponse<unknown>, Error, string, Review>(
     `/api/clubs/${slug}/applications`,
-    (url: string, { arg: applicationId }: { arg: string }) =>
-      fetch<ApiResponse<{ success: boolean }>>(`${url}/${applicationId}/approve`, {
-        method: 'POST',
-      })
+    (url: string, { arg }: { arg: Review }) =>
+      fetch<ApiResponse<unknown>>(`${url}/${arg.applicationId}/${arg.decision}`, { method: 'POST' })
   );
 
-  const approve = async (applicationId: string) => {
-    setApprovingId(applicationId);
+  const review = async (applicationId: string, decision: Review['decision']) => {
+    setReviewingId(applicationId);
     try {
-      const response = await mutation.trigger(applicationId);
-      if (response?.success) {
-        await Promise.all([mutate(clubKey(slug)), mutate(applicationsKey(slug))]);
-      }
+      await mutation.trigger({ applicationId, decision }, { throwOnError: false });
+      // Another admin may have decided this request, or the response may
+      // have been lost. Refresh both lists even on a conflict.
+      await Promise.allSettled([mutate(clubKey(slug)), mutate(applicationsKey(slug))]);
     } finally {
-      setApprovingId(null);
+      setReviewingId(null);
     }
   };
 
-  return {
-    approve,
-    approvingId,
-    isApproving: mutation.isMutating,
-    error: mutation.error,
-  };
+  return { review, reviewingId, error: mutation.error };
 }
 
 export function useUpdateClub(slug: string) {
   const { fetch } = useApi();
   const { mutate } = useSWRConfig();
 
-  const mutation = useSWRMutation<ApiResponse<ClubDetail>, Error, string, UpdateClubInput>(
+  type UpdatedClub = ApiResponse<
+    Pick<ClubDetail, 'id' | 'slug' | 'name' | 'description' | 'isPublic'>
+  >;
+  const mutation = useSWRMutation<UpdatedClub, Error, string, UpdateClubInput>(
     `/api/clubs/${slug}`,
     (url: string, { arg }: { arg: UpdateClubInput }) =>
-      fetch<ApiResponse<ClubDetail>>(url, {
+      fetch<UpdatedClub>(url, {
         method: 'PATCH',
         body: JSON.stringify(arg),
       })
@@ -293,7 +272,12 @@ export function useUpdateClub(slug: string) {
   const updateClub = async (input: UpdateClubInput) => {
     const response = await mutation.trigger(input);
     if (response?.success) {
-      await Promise.all([mutate(clubKey(slug)), mutate('/api/clubs/public'), mutate('/api/clubs')]);
+      await Promise.allSettled([
+        mutate(clubKey(slug)),
+        mutate('/api/clubs/public'),
+        mutate('/api/clubs'),
+        mutate('/api/home'),
+      ]);
     }
     return response;
   };

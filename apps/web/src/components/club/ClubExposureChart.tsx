@@ -7,13 +7,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Skeleton,
 } from '@prediction-club/ui';
 import { ChartExposure } from '@/components/chart-exposure';
-import {
-  buildExposureSeries,
-  type ExposureWindow,
-  type LedgerEntryLike,
-} from '@/lib/exposure';
+import { buildExposureSeries, type ExposureWindow, type LedgerEntryLike } from '@/lib/exposure';
 
 type ClubExposureRange = '7d' | '30d' | 'all';
 
@@ -37,14 +34,14 @@ export function ClubExposureChart(props: {
   );
 
   if (isLoading) {
-    return (
-      <div className="py-8 text-sm text-[color:var(--club-text-secondary)]">Loading exposure...</div>
-    );
+    return <Skeleton aria-busy="true" className="h-64 w-full" />;
   }
 
   if (exposureSeries.length === 0) {
     return (
-      <div className="py-8 text-sm text-[color:var(--club-text-secondary)]">No activity yet to chart.</div>
+      <div className="py-8 text-sm text-[color:var(--club-text-secondary)]">
+        No activity yet to chart.
+      </div>
     );
   }
 
