@@ -92,8 +92,8 @@ export function ClubTreasuryCard(props: ClubTreasuryCardProps) {
 
             {redemption.approved ? (
               <p role="status" className="text-sm">
-                Redemption approved. The worker will retry automatically. Refresh to check your
-                balance.
+                Redemption approved. Waiting for the payout. Your balance will refresh
+                automatically.
               </p>
             ) : pending === 'unavailable' ? (
               <p className="text-xs text-muted-foreground">
@@ -148,7 +148,7 @@ export function ClubTreasuryCard(props: ClubTreasuryCardProps) {
             {newOrdersEnabled && (
               <p className="text-xs text-muted-foreground">
                 {wallet.automationReady
-                  ? 'New orders use pUSD. Legacy USDC.e stays in your Safe until converted.'
+                  ? 'New orders use pUSD. You can withdraw legacy USDC.e separately.'
                   : 'Trading approvals grant Polymarket unlimited pUSD spending and CTF operator permissions. No funds are converted.'}
               </p>
             )}

@@ -94,8 +94,8 @@ function WithdrawalForm({ slug, walletId, close }: Props & { close: () => void }
       {!snapshot && !w.error && <p>Checking your balances…</p>}
       {uncertain ? (
         <p role="status">
-          Checking whether the withdrawal was submitted. Refresh to check its status before trying
-          again.
+          Checking whether the withdrawal was submitted. If no transfer appears after refreshing,
+          close and reopen this panel to check your wallet before trying again.
         </p>
       ) : (
         latest && (
@@ -122,60 +122,73 @@ function WithdrawalForm({ slug, walletId, close }: Props & { close: () => void }
           </div>
         )
       )}
-      {snapshot && !uncertain && (step.tag === 'edit' || step.tag === 'tracking') && !pending && (
-        <div className="space-y-3">
-          <div className="flex gap-2">
-            {(['pUSD', 'USDC.e'] as const).map((token) => (
-              <Button
-                key={token}
-                size="sm"
-                variant={token === asset ? 'default' : 'outline'}
-                aria-pressed={token === asset}
-                onClick={() => {
-                  w.setAsset(token);
-                  w.setInput('');
-                }}
-              >
-                {token}
-              </Button>
-            ))}
-          </div>
-          <label className="block">
-            Amount in {asset}
-            <div className="mt-1 flex gap-2">
-              <Input
-                value={w.input}
-                inputMode="decimal"
-                placeholder="0.00"
-                onChange={(e) => w.setInput(e.target.value)}
-              />
-              <Button variant="outline" onClick={() => w.setInput(amount ?? '')}>
-                Max
-              </Button>
+      {snapshot?.redemptionInProgress && !pending && (
+        <p role="status">
+          A redemption is in progress. Withdrawal availability will refresh automatically.
+        </p>
+      )}
+      {snapshot &&
+        !snapshot.redemptionInProgress &&
+        !uncertain &&
+        (step.tag === 'edit' || step.tag === 'tracking') &&
+        !pending && (
+          <div className="space-y-3">
+            <div className="flex gap-2">
+              {(['pUSD', 'USDC.e'] as const).map((token) => (
+                <Button
+                  key={token}
+                  size="sm"
+                  variant={token === asset ? 'default' : 'outline'}
+                  aria-pressed={token === asset}
+                  onClick={() => {
+                    w.setAsset(token);
+                    w.setInput('');
+                  }}
+                >
+                  {token}
+                </Button>
+              ))}
             </div>
-          </label>
-          <p className="text-xs text-muted-foreground">
-            {amount} {asset} available after pending commitments. You’ll receive this token on
-            Polygon without conversion.
-          </p>
-          {snapshot.primary ? (
-            <p className="break-all">Primary address · {snapshot.primary}</p>
-          ) : (
-            <p>
-              The first address you confirm becomes your primary withdrawal address across all
-              clubs. Connect a personal wallet you control.
+            <label className="block">
+              Amount in {asset}
+              <div className="mt-1 flex gap-2">
+                <Input
+                  value={w.input}
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  onChange={(e) => w.setInput(e.target.value)}
+                />
+                <Button variant="outline" onClick={() => w.setInput(amount ?? '')}>
+                  Max
+                </Button>
+              </div>
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {amount} {asset} available after pending commitments. You’ll receive this token on
+              Polygon without conversion.
             </p>
-          )}
-          <Button size="sm" onClick={() => void w.review()} disabled={!w.sufficient || !!w.error}>
-            Connect receiving wallet
+            {snapshot.primary ? (
+              <p className="break-all">Primary address · {snapshot.primary}</p>
+            ) : (
+              <p>
+                The first address you confirm becomes your primary withdrawal address across all
+                clubs. Connect a personal wallet you control.
+              </p>
+            )}
+            <Button size="sm" onClick={() => void w.review()} disabled={!w.sufficient || !!w.error}>
+              Connect receiving wallet
+            </Button>
+          </div>
+        )}
+      {pending &&
+        !snapshot?.redemptionInProgress &&
+        w.canRetry &&
+        !w.error &&
+        (step.tag === 'edit' || step.tag === 'tracking') && (
+          <Button size="sm" variant="outline" onClick={() => void w.review()}>
+            Review same transfer again
           </Button>
-        </div>
-      )}
-      {pending && w.canRetry && !w.error && (step.tag === 'edit' || step.tag === 'tracking') && (
-        <Button size="sm" variant="outline" onClick={() => void w.review()}>
-          Review same transfer again
-        </Button>
-      )}
+        )}
       {(step.tag === 'review' || step.tag === 'google') && (
         <div className="space-y-3">
           <p className="font-medium">
@@ -218,7 +231,7 @@ function WithdrawalForm({ slug, walletId, close }: Props & { close: () => void }
           {step.error}
         </p>
       )}
-      {(pending || uncertain || w.error) && !busy && (
+      {(pending || uncertain || w.error || (step.tag === 'edit' && step.error)) && !busy && (
         <Button size="sm" variant="outline" onClick={w.refresh}>
           Refresh status
         </Button>

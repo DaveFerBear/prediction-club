@@ -38,6 +38,7 @@ export function useWithdrawal(slug: string, walletId: string) {
   };
   const query = useSWR(user ? [url, user.id, walletId] : null, snapshotForOwner, {
     refreshInterval: (data) =>
+      data?.redemptionInProgress ||
       data?.latest?.status === 'PENDING' ||
       (step.tag === 'tracking' && data?.latest?.id !== step.id)
         ? 10_000
@@ -62,11 +63,19 @@ export function useWithdrawal(slug: string, walletId: string) {
     set({ tag: 'edit', error });
   }
   async function review() {
-    if (!snapshot || query.error || !user || (pending ? !canRetry : !sufficient)) return;
+    if (
+      !snapshot ||
+      snapshot.redemptionInProgress ||
+      query.error ||
+      !user ||
+      (pending ? !canRetry : !sufficient)
+    )
+      return;
     set({ tag: 'connecting' });
     try {
       const { destination } = await receivingWallet(snapshot.primary);
-      const current = await snapshotForOwner();
+      const current = await query.mutate();
+      if (current?.redemptionInProgress) return reset();
       if (
         !current ||
         current.walletId !== walletId ||

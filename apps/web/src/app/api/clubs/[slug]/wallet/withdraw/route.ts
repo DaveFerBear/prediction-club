@@ -151,7 +151,10 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       orderBy: { createdAt: 'desc' },
       select: summary,
     });
-    const { nonce, available } = await fundsFor(ctx);
+    const [{ nonce, available }, redemptionInProgress] = await Promise.all([
+      fundsFor(ctx),
+      hasRecentRedemption(prisma, ctx.clubId, ctx.userId),
+    ]);
     const { walletId, safe, owner, organizationId, primary } = ctx;
     return apiResponse({
       walletId,
@@ -162,6 +165,7 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       nonce,
       available: latest?.status === 'PENDING' ? { pUSD: '0', 'USDC.e': '0' } : available,
       latest,
+      redemptionInProgress,
       retryAvailable:
         latest?.status === 'PENDING' &&
         latest.nonce === nonce &&

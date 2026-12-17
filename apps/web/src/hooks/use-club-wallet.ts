@@ -40,7 +40,7 @@ export function awaitingApprovedPayout(
     approval &&
     wallet.userId === userId &&
     wallet.id === approval.walletId &&
-    wallet.awaitingSettlementRoundIds.includes(approval.roundId)
+    wallet.awaitingSettlementRoundIds?.includes(approval.roundId)
   );
 }
 

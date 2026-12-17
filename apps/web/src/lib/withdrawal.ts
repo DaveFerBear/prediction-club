@@ -53,6 +53,7 @@ export type WithdrawalSnapshot = Pick<
   primary: string | null;
   available: Record<WithdrawalAsset, string>;
   latest: WithdrawalRecord | null;
+  redemptionInProgress: boolean;
   retryAvailable: boolean;
 };
 

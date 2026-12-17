@@ -238,12 +238,15 @@ test('withdrawals wait for a recent redemption without permanently locking funds
   const where = { id: 'private-round-admin' };
   const mark = (startedAt) =>
     db.predictionRoundMember.update({ where, data: { redemptionAttempt: { startedAt } } });
+  const inProgress = async () => (await (await read()).json()).data.redemptionInProgress;
   await mark(Date.now());
+  assert.equal(await inProgress(), true);
   const input = await confirmation();
   assert.equal((await post(input)).status, 409);
   assert.equal((await current()).length, 0);
   assert.equal(broadcasts.length, 0);
   await mark(Date.now() - 360000);
+  assert.equal(await inProgress(), false);
   assert.equal((await post(input)).status, 202);
   assert.equal(broadcasts.length, 1);
   const { Prisma } = require('@prediction-club/db');
