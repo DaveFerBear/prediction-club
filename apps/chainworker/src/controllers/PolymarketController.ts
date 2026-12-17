@@ -8,8 +8,9 @@ import {
 } from '@polymarket/clob-client-v2';
 import { POLYMARKET_CONTRACTS as contracts } from '@prediction-club/shared/polymarket-contracts';
 import { assertCtfCondition, assertCtfOutcome, parseCtfMarket, type CtfMarket } from './ctf-market';
-import { submitCtfBuy } from './ctf-order';
-import { ctfRedemption, redeemedPusd } from './ctf-redemption';
+import { ClosedMarketError, submitCtfBuy } from './ctf-order';
+import { ctfRedemption } from './ctf-redemption';
+import { redeemViaRelay } from './redemption-attempt';
 import { createPrivateKey, createSign } from 'crypto';
 import { utils } from 'ethers';
 import {
@@ -944,62 +945,63 @@ export class PolymarketController {
 
     const safeAddress = normalizeAddressValue(this.getFunderAddress(member));
     const walletAddress = normalizeAddressValue(clubWallet.turnkeyWalletAddress);
-    const positionBalance = await readPositionBalance({
-      walletAddress: safeAddress,
-      tokenId: round.targetTokenId,
-    });
-    if (positionBalance <= 0n) {
-      return null;
+    if (round.status !== 'SETTLED' && (round.status !== 'RESOLVED' || round.settledAt)) {
+      throw new Error('Cannot redeem a closed or unresolved round');
     }
-
     const publicClient = createPolymarketPublicClient();
     const call = ctfRedemption(round.conditionId, resolution.negRisk);
-    const approved = await publicClient.readContract({
-      address: contracts.ctf,
-      abi: erc1155Abi,
-      functionName: 'isApprovedForAll',
-      args: [safeAddress, call.to],
-    });
-    if (!approved) throw new Error('Approve the pUSD redemption adapter in the club wallet');
+    let positionBalance: bigint | null = null;
+    if (member.redemptionAttempt == null) {
+      positionBalance = await readPositionBalance({
+        walletAddress: safeAddress,
+        tokenId: round.targetTokenId,
+      });
+      if (positionBalance <= 0n) {
+        return null;
+      }
 
-    // Both CTF adapters sweep the Safe's entire balance for this condition.
-    // Never assign a combined payout to just one of several open rounds.
-    const { prisma } = await import('@prediction-club/db');
-    const otherPosition = await prisma.predictionRoundMember.findFirst({
-      where: {
-        userId: member.userId,
-        predictionRoundId: { not: round.id },
-        predictionRound: {
-          clubId: round.clubId,
-          conditionId: { equals: round.conditionId, mode: 'insensitive' },
-          status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
+      const approved = await publicClient.readContract({
+        address: contracts.ctf,
+        abi: erc1155Abi,
+        functionName: 'isApprovedForAll',
+        args: [safeAddress, call.to],
+      });
+      if (!approved) throw new Error('Approve the pUSD redemption adapter in the club wallet');
+
+      // Both CTF adapters sweep the Safe's entire balance for this condition.
+      // Never assign a combined payout to just one of several open rounds.
+      const { prisma } = await import('@prediction-club/db');
+      const otherPosition = await prisma.predictionRoundMember.findFirst({
+        where: {
+          userId: member.userId,
+          predictionRoundId: { not: round.id },
+          predictionRound: {
+            clubId: round.clubId,
+            conditionId: { equals: round.conditionId, mode: 'insensitive' },
+            status: { in: ['PENDING', 'COMMITTED', 'RESOLVED'] },
+            settledAt: null,
+          },
         },
-      },
-      select: { id: true },
-    });
-    if (otherPosition)
-      throw new Error('Multiple open rounds share a Safe and condition, review required');
+        select: { id: true },
+      });
+      if (otherPosition)
+        throw new Error('Multiple open rounds share a Safe and condition, review required');
+    }
 
     const relayClient = createRelayClient({
       organizationId: member.user.turnkeySubOrgId,
       walletAccountId: clubWallet.turnkeyWalletAccountId,
       walletAddress,
     });
-    const response = await relayClient.execute([call], 'chainworker-redeem-positions');
-    const result = await response.wait();
-    const redemptionTxHash = result?.transactionHash ?? response.transactionHash;
-    if (!redemptionTxHash) {
-      throw new Error(`Redemption relay transaction failed for user ${member.userId}`);
-    }
-    const receipt = await publicClient.waitForTransactionReceipt({
-      hash: redemptionTxHash as `0x${string}`,
+    return redeemViaRelay({
+      round,
+      member,
+      safe: safeAddress,
+      call,
+      relay: relayClient,
+      positionBalance,
+      getReceipt: (hash) => publicClient.getTransactionReceipt({ hash }),
     });
-    return {
-      asset: 'pUSD',
-      payoutAmount: redeemedPusd(receipt, safeAddress, positionBalance).toString(),
-      redemptionTxHash,
-      redeemedAt: new Date(),
-    };
   }
 
   static computeMemberPayouts(
@@ -1050,7 +1052,8 @@ export class PolymarketController {
     }
     const market = await fetchCtfMarket(params.conditionId, 'buy');
     assertCtfOutcome(market.tokens, tokenId, params.targetOutcome);
-    if (market.closed || !market.acceptingOrders || market.tokens.some((token) => token.winner)) {
+    if (market.closed) throw new ClosedMarketError();
+    if (!market.acceptingOrders || market.tokens.some((token) => token.winner)) {
       throw new Error('CLOB market is not accepting orders');
     }
     const funderAddress = normalizeAddressValue(this.getFunderAddress(member));

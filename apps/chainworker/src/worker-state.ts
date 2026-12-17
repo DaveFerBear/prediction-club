@@ -57,6 +57,7 @@ export function savedRedemption(member: RoundMember, mode: RedemptionMode): Rede
     return null;
   }
   if (
+    member.redemptionAttempt != null ||
     !member.redeemedAt ||
     BigInt(member.redeemedAmount) <= 0n ||
     (mode === 'historical') !== (member.redemptionError === pendingRepair)

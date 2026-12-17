@@ -30,6 +30,7 @@ export const roundMemberSelect = Prisma.validator<Prisma.PredictionRoundMemberSe
   orderSizeMatched: true,
   orderTakingAmount: true,
   orderOutcome: true,
+  redemptionAttempt: true,
   redemptionTxHash: true,
   redemptionError: true,
   redeemedAt: true,

@@ -7,6 +7,9 @@ export async function repairHistoricalRound(round: PendingRound, dryRun = true) 
   if (round.status !== 'SETTLED' && round.status !== 'RESOLVED') {
     throw new Error('Cannot repair an unresolved round');
   }
+  if (round.status === 'RESOLVED' && round.settledAt) {
+    return { status: 'skipped', reason: 'Legacy settlement already recorded' } as const;
+  }
   const resolution = await market.fetchMarketResolutionDetails(round.conditionId);
   if (
     !resolution.isResolved ||
@@ -32,6 +35,7 @@ export async function repairHistoricalRound(round: PendingRound, dryRun = true) 
     members.map(async (member) => {
       const saved = savedRedemption(member, mode);
       if (saved) return { userId: member.userId, txHash: saved.redemptionTxHash };
+      if (member.redemptionAttempt != null) return { userId: member.userId, pendingRelay: true };
       const balance = await market.getWinningPositionBalance({ round, member });
       return { userId: member.userId, balance: balance.toString() };
     })

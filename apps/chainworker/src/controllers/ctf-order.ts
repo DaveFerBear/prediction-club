@@ -16,6 +16,12 @@ export class NoFillError extends Error {
   }
 }
 
+export class ClosedMarketError extends Error {
+  constructor() {
+    super('Market closed before submission');
+  }
+}
+
 export class BelowMinimumBuyError extends Error {
   constructor() {
     super('Market BUY below 1 pUSD after fees and rounding');
@@ -30,8 +36,9 @@ export function cancellationReason(
   submitted: boolean
 ) {
   if (members.some((m) => m.orderId !== null || m.orderStatus !== null)) return null;
-  if (error instanceof NoFillError) return 'No fillable liquidity before first execution';
-  if (!submitted && error instanceof BelowMinimumBuyError) return error.message;
+  if (error instanceof NoFillError) return 'No fillable liquidity for this order';
+  if (!submitted && (error instanceof BelowMinimumBuyError || error instanceof ClosedMarketError))
+    return error.message;
   return null;
 }
 

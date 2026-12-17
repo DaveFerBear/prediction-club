@@ -47,6 +47,14 @@ function roundQueue(where: Prisma.PredictionRoundWhereInput) {
   };
 }
 
+async function requireNoPendingRedemptions(tx: Prisma.TransactionClient, roundId: string) {
+  const pending = await tx.predictionRoundMember.findFirst({
+    where: { predictionRoundId: roundId, redemptionAttempt: { not: Prisma.DbNull } },
+    select: { id: true },
+  });
+  if (pending) throw new Error('Unreconciled redemption, cannot settle round');
+}
+
 export class ChainWorkerDBController {
   static readonly listRoundsToResolve = roundQueue({ status: 'COMMITTED' });
   static readonly listRoundsToRedeem = roundQueue({ status: 'RESOLVED' });
@@ -61,7 +69,11 @@ export class ChainWorkerDBController {
 
   static async getRoundMembers(roundId: string): Promise<RoundMember[]> {
     const members = await prisma.predictionRoundMember.findMany({
-      where: { predictionRoundId: roundId },
+      // A partial round settles only the members whose orders filled.
+      where: {
+        predictionRoundId: roundId,
+        OR: [{ orderStatus: null }, { orderStatus: { not: 'RELEASED' } }],
+      },
       orderBy: { id: 'asc' },
       select: roundMemberSelect,
     });
@@ -109,7 +121,21 @@ export class ChainWorkerDBController {
 
   static async markRoundCommitted(roundId: string) {
     await prisma.predictionRound.update({
-      where: { id: roundId, status: 'PENDING' },
+      where: {
+        id: roundId,
+        status: 'PENDING',
+        settledAt: null,
+        members: {
+          some: {},
+          none: {
+            OR: [
+              { orderId: null },
+              { orderStatus: null },
+              { orderStatus: { not: 'matched', mode: 'insensitive' } },
+            ],
+          },
+        },
+      },
       data: { status: 'COMMITTED' },
     });
   }
@@ -136,114 +162,128 @@ export class ChainWorkerDBController {
     });
   }
 
-  static async cancelRoundAndRevertCommits(
-    roundId: string,
-    reason: string,
-    rejectedMemberId?: string
-  ) {
-    const now = new Date();
+  static cancelRoundAndRevertCommits(roundId: string, reason: string, rejectedId?: string) {
+    return this.closeOrders(roundId, 'CANCELLED', reason, rejectedId);
+  }
 
+  static commitPartialRound(roundId: string, reason: string, rejectedId?: string) {
+    return this.closeOrders(roundId, 'COMMITTED', reason, rejectedId);
+  }
+
+  // claimOrder locks this same row before a POST. Re-read every order under
+  // that lock: never release a submitted BUY unless this attempt got a
+  // definitive FOK rejection. Matched members keep their stake and settle.
+  private static async closeOrders(
+    roundId: string,
+    status: 'CANCELLED' | 'COMMITTED',
+    reason: string,
+    rejectedId?: string
+  ) {
     await prisma.$transaction(async (tx) => {
-      // Guard against a concurrent claim or a second cancellation. A definitive
-      // FOK rejection is the only submission that can be safely reversed.
-      await tx.predictionRound.update({
-        where: { id: roundId, status: 'PENDING' },
-        data: { status: 'CANCELLED' },
+      const { clubId } = await tx.predictionRound.update({
+        where: { id: roundId, status: 'PENDING', settledAt: null },
+        data: { status },
+        select: { clubId: true },
       });
-      if (rejectedMemberId) {
-        await tx.predictionRoundMember.update({
-          where: {
-            id: rejectedMemberId,
-            predictionRoundId: roundId,
-            orderId: null,
-            orderStatus: 'SUBMITTING',
-          },
-          data: { orderStatus: 'REJECTED' },
-        });
-      }
-      const submitted = await tx.predictionRoundMember.findFirst({
-        where: {
-          predictionRoundId: roundId,
-          OR: [
-            { orderId: { not: null } },
-            {
-              orderStatus: { not: null },
-              ...(rejectedMemberId ? { id: { not: rejectedMemberId } } : {}),
-            },
-          ],
+      const members = await tx.predictionRoundMember.findMany({
+        where: { predictionRoundId: roundId },
+        select: {
+          id: true,
+          userId: true,
+          orderId: true,
+          orderStatus: true,
+          commitAmount: true,
+          settledAt: true,
         },
-        select: { id: true },
       });
-      if (submitted) throw new Error('Cannot reverse a round with an outstanding submission');
+      const unfilled = new Map<string, string>();
+      let matchedStake = 0n;
+      for (const member of members) {
+        if (member.settledAt) throw new Error('Member already settled');
+        if (
+          status === 'COMMITTED' &&
+          member.id !== rejectedId &&
+          member.orderId &&
+          member.orderStatus?.toLowerCase() === 'matched'
+        ) {
+          matchedStake += BigInt(member.commitAmount);
+        } else if (
+          member.orderId === null &&
+          member.orderStatus === (member.id === rejectedId ? 'SUBMITTING' : null)
+        ) {
+          unfilled.set(member.userId, member.commitAmount);
+        } else {
+          throw new Error('Cannot reverse a round with an outstanding submission');
+        }
+      }
+      if (!unfilled.size || (rejectedId && !members.some((m) => m.id === rejectedId))) {
+        throw new Error('No matching unfilled order');
+      }
+
       const commits = await tx.ledgerEntry.findMany({
         where: {
           predictionRoundId: roundId,
+          clubId,
           type: 'COMMIT',
+          userId: { in: [...unfilled.keys()] },
         },
         select: {
           id: true,
           safeAddress: true,
           clubWalletId: true,
-          clubId: true,
           userId: true,
-          amount: true,
           asset: true,
+          amount: true,
         },
       });
-
-      const existingReversals = await tx.ledgerEntry.findMany({
+      const reversals = commits.map(({ id, amount, ...entry }) => {
+        const stake = unfilled.get(entry.userId);
+        if (
+          !stake ||
+          entry.asset !== 'pUSD' ||
+          BigInt(amount) >= 0n ||
+          -BigInt(amount) !== BigInt(stake)
+        ) {
+          throw new Error('Commit does not match unfilled order');
+        }
+        unfilled.delete(entry.userId);
+        return {
+          ...entry,
+          id: 'reversal:' + id,
+          clubId,
+          predictionRoundId: roundId,
+          type: 'ADJUSTMENT' as const,
+          amount: stake,
+          metadata: { source: 'prediction-round-cancelled-reversal', reason, commitId: id },
+        };
+      });
+      if (unfilled.size) throw new Error('Missing commitment for unfilled order');
+      const prior = await tx.ledgerEntry.findFirst({
         where: {
           predictionRoundId: roundId,
           type: 'ADJUSTMENT',
+          metadata: { path: ['source'], equals: 'prediction-round-cancelled-reversal' },
         },
-        select: {
-          userId: true,
-          amount: true,
-          metadata: true,
-        },
+        select: { id: true },
       });
+      if (prior) throw new Error('Reservation already reversed, review required');
+      await tx.ledgerEntry.createMany({ data: reversals });
 
-      const reversalKeys = new Set(
-        existingReversals
-          .filter((entry) => {
-            if (!entry.metadata || typeof entry.metadata !== 'object') return false;
-            return (
-              (entry.metadata as Record<string, unknown>).source ===
-              'prediction-round-cancelled-reversal'
-            );
-          })
-          .map((entry) => `${entry.userId}:${entry.amount}`)
-      );
-
-      const reversals = commits.flatMap((entry) => {
-        const absolute = (() => {
-          const value = BigInt(entry.amount);
-          return (value < 0n ? -value : value).toString();
-        })();
-        const key = `${entry.userId}:${absolute}`;
-        if (reversalKeys.has(key)) return [];
-
-        return [
-          {
-            safeAddress: entry.safeAddress,
-            clubWalletId: entry.clubWalletId,
-            clubId: entry.clubId,
-            userId: entry.userId,
-            predictionRoundId: roundId,
-            type: 'ADJUSTMENT' as LedgerEntryType,
-            amount: absolute,
-            asset: entry.asset,
-            metadata: {
-              source: 'prediction-round-cancelled-reversal',
-              reason,
-            } satisfies Prisma.InputJsonValue,
-            createdAt: now,
-          },
-        ];
-      });
-
-      if (reversals.length > 0) {
-        await tx.ledgerEntry.createMany({ data: reversals });
+      if (status === 'COMMITTED') {
+        if (matchedStake <= 0n) throw new Error('No confirmed stake to settle');
+        await tx.predictionRound.update({
+          where: { id: roundId },
+          data: { stakeTotal: matchedStake.toString() },
+        });
+        await tx.predictionRoundMember.updateMany({
+          where: { predictionRoundId: roundId, orderId: null },
+          data: { orderStatus: 'RELEASED', commitAmount: '0', settledAt: new Date() },
+        });
+      } else if (rejectedId) {
+        await tx.predictionRoundMember.update({
+          where: { id: rejectedId },
+          data: { orderStatus: 'REJECTED' },
+        });
       }
     });
   }
@@ -256,11 +296,11 @@ export class ChainWorkerDBController {
         select: { predictionRoundId: true },
       });
       await tx.predictionRound.update({
-        where: { id: member.predictionRoundId, status: 'PENDING' },
+        where: { id: member.predictionRoundId, status: 'PENDING', settledAt: null },
         data: { updatedAt: new Date() },
       });
       await tx.predictionRoundMember.update({
-        where: { id: memberId, orderStatus: null, orderId: null },
+        where: { id: memberId, orderStatus: null, orderId: null, settledAt: null },
         data: { orderStatus: 'SUBMITTING' },
       });
     });
@@ -268,8 +308,14 @@ export class ChainWorkerDBController {
 
   static async saveRedemption(memberId: string, receipt: Redemption) {
     await prisma.predictionRoundMember.update({
-      where: { id: memberId, redemptionTxHash: null, settledAt: null },
+      where: {
+        id: memberId,
+        redemptionTxHash: null,
+        settledAt: null,
+        predictionRound: { status: 'RESOLVED', settledAt: null },
+      },
       data: {
+        redemptionAttempt: Prisma.DbNull,
         redemptionTxHash: receipt.redemptionTxHash,
         redeemedAmount: receipt.payoutAmount,
         redeemedAt: receipt.redeemedAt,
@@ -289,6 +335,7 @@ export class ChainWorkerDBController {
         redeemedAmount: '0',
       },
       data: {
+        redemptionAttempt: Prisma.DbNull,
         redemptionTxHash: receipt.redemptionTxHash,
         redeemedAmount: receipt.payoutAmount,
         redeemedAt: receipt.redeemedAt,
@@ -298,8 +345,15 @@ export class ChainWorkerDBController {
   }
 
   static async updateMemberOrder(memberId: string, order: MemberOrder) {
+    if (!order.orderId) throw new Error('Order confirmation missing an ID');
     await prisma.predictionRoundMember.update({
-      where: { id: memberId },
+      where: {
+        id: memberId,
+        orderId: null,
+        orderStatus: 'SUBMITTING',
+        settledAt: null,
+        predictionRound: { status: 'PENDING', settledAt: null },
+      },
       data: {
         orderId: order.orderId,
         orderStatus: order.orderStatus ?? null,
@@ -313,6 +367,26 @@ export class ChainWorkerDBController {
         orderTxHashes: order.orderTxHashes ?? Prisma.JsonNull,
         orderMakingAmount: order.orderMakingAmount ?? null,
         orderTakingAmount: order.orderTakingAmount ?? null,
+      },
+    });
+  }
+
+  static async confirmDelayedOrder(member: RoundMember, order: MemberOrder) {
+    if (!member.orderId || member.orderId !== order.orderId)
+      throw new Error('Delayed order ID mismatch');
+    await prisma.predictionRoundMember.update({
+      where: {
+        id: member.id,
+        orderId: member.orderId,
+        orderStatus: member.orderStatus,
+        settledAt: null,
+        predictionRound: { status: 'PENDING', settledAt: null },
+      },
+      data: {
+        orderStatus: 'matched',
+        orderPrice: order.orderPrice,
+        orderSizeMatched: order.orderSizeMatched,
+        orderSize: order.orderSize,
       },
     });
   }
@@ -369,6 +443,7 @@ export class ChainWorkerDBController {
         });
       }
 
+      await requireNoPendingRedemptions(tx, round.id);
       const existingPayouts = await tx.ledgerEntry.findMany({
         where: {
           predictionRoundId: round.id,
@@ -428,6 +503,7 @@ export class ChainWorkerDBController {
         return tx.predictionRoundMember.update({
           where: {
             id: member.id,
+            redemptionAttempt: { equals: Prisma.DbNull },
             ...(replaceExistingPayouts && {
               redemptionError: pendingRepair,
               redemptionTxHash: payout.redemptionTxHash,
@@ -483,6 +559,7 @@ export class ChainWorkerDBController {
     const now = new Date();
 
     return prisma.$transaction(async (tx) => {
+      await requireNoPendingRedemptions(tx, round.id);
       const existingPayouts = await tx.ledgerEntry.findMany({
         where: {
           predictionRoundId: round.id,
@@ -543,7 +620,7 @@ export class ChainWorkerDBController {
         if (!payoutChanged && !pnlChanged && !redeemedChanged) continue;
 
         await tx.predictionRoundMember.update({
-          where: { id: member.id },
+          where: { id: member.id, redemptionAttempt: { equals: Prisma.DbNull } },
           data: {
             payoutAmount,
             pnlAmount,
