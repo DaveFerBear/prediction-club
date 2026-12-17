@@ -1,5 +1,10 @@
 import type { NextRequest } from 'next/server';
-import { prisma, type Prisma } from '@prediction-club/db';
+import {
+  prisma,
+  type Prisma,
+  hasRecentRedemption,
+  SAFE_SUBMISSION_WINDOW_MS,
+} from '@prediction-club/db';
 import {
   getAddress,
   isAddressEqual,
@@ -157,6 +162,10 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       nonce,
       available: latest?.status === 'PENDING' ? { pUSD: '0', 'USDC.e': '0' } : available,
       latest,
+      retryAvailable:
+        latest?.status === 'PENDING' &&
+        latest.nonce === nonce &&
+        latest.submittedAt.getTime() + SAFE_SUBMISSION_WINDOW_MS <= Date.now(),
     });
   } catch (error) {
     return failure(error);
@@ -198,7 +207,8 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
     if (
       retry &&
       (!prior ||
-        prior.submittedAt.getTime() + 300_000 > Math.min(Date.now(), Number(plan.timestampMs)))
+        prior.submittedAt.getTime() + SAFE_SUBMISSION_WINDOW_MS >
+          Math.min(Date.now(), Number(plan.timestampMs)))
     )
       throw new Conflict('Wait five minutes before confirming this transfer again.');
     if (Math.abs(Date.now() - Number(plan.timestampMs)) > 300_000)
@@ -234,6 +244,8 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
           })
         )
           throw new Conflict('Wait for the existing withdrawal to finish.');
+        if (await hasRecentRedemption(tx, clubId, userId))
+          throw new Conflict('A redemption is in progress. Refresh before withdrawing.');
         const eligible = await tx.clubWallet.findFirst({
           where: {
             id: walletId,

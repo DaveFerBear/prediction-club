@@ -115,6 +115,32 @@ async function fixture(t, n, status = 'RESOLVED') {
   return { r, member, state, txHash, redeem };
 }
 
+test('a recent withdrawal defers a fresh redemption without claiming or resubmitting it', async (t) => {
+  const { member, state, redeem, r } = await fixture(t, 7);
+  const { clubWallet } = await member();
+  const where = { id: hash(777) };
+  await db.withdrawal.create({
+    data: {
+      ...where,
+      clubWalletId: clubWallet.id,
+      safeAddress: safe,
+      destination: addr(444),
+      asset: 'USDC.e',
+      amount: '200',
+      nonce: '1',
+      fromBlock: 1n,
+    },
+  });
+  await assert.rejects(redeem(), /recent Safe transaction/);
+  assert.equal((await member()).redemptionAttempt, null);
+  assert.equal(state.sent, 0);
+  // A stale broadcast must not block an unrelated payout indefinitely.
+  await db.withdrawal.update({ where, data: { submittedAt: new Date(Date.now() - 360000) } });
+  assert.equal((await repair(r, false)).status, 'repaired');
+  assert.equal(state.sent, 1);
+  await db.withdrawal.update({ where, data: { status: 'FAILED' } });
+});
+
 test('worker resumes a known relay ID after an outage and settles exactly once', async (t) => {
   const { r, member, state } = await fixture(t, 6);
   state.unavailable = true;
@@ -184,6 +210,8 @@ test('wrong token, Safe or amount cannot recover a payout', async (t) => {
   state.payout = 100n;
   await assert.rejects(redeem(), /pUSD/);
   assert.equal((await entries(r.id, 'PAYOUT')).length, 0);
+  state.payout = payout;
+  assert.equal((await repair(r, false)).status, 'repaired');
   assert.equal(state.sent, 1);
 });
 

@@ -234,6 +234,22 @@ test('lost relay response retains the reservation and a retry never resubmits', 
   assert.equal(await db.ledgerEntry.count({ where: { type: 'WITHDRAW' } }), 0);
 });
 
+test('withdrawals wait for a recent redemption without permanently locking funds', async () => {
+  const where = { id: 'private-round-admin' };
+  const mark = (startedAt) =>
+    db.predictionRoundMember.update({ where, data: { redemptionAttempt: { startedAt } } });
+  await mark(Date.now());
+  const input = await confirmation();
+  assert.equal((await post(input)).status, 409);
+  assert.equal((await current()).length, 0);
+  assert.equal(broadcasts.length, 0);
+  await mark(Date.now() - 360000);
+  assert.equal((await post(input)).status, 202);
+  assert.equal(broadcasts.length, 1);
+  const { Prisma } = require('@prediction-club/db');
+  await db.predictionRoundMember.update({ where, data: { redemptionAttempt: Prisma.DbNull } });
+});
+
 test('a deliberate re-broadcast requires a fresh proof, the original terms and an unchanged nonce', async () => {
   lostResponse = true;
   const first = await confirmation();
@@ -241,6 +257,8 @@ test('a deliberate re-broadcast requires a fresh proof, the original terms and a
     data: { id },
   } = await (await post(first)).json();
   assert.equal((await post({ ...first, retry: true })).status, 409);
+  const canRetry = async () => (await (await read()).json()).data.retryAvailable;
+  assert.equal(await canRetry(), false);
   const future = await confirmation({ timestampMs: String(Date.now() + 120000) });
   await db.withdrawal.update({
     where: { id },
@@ -251,9 +269,11 @@ test('a deliberate re-broadcast requires a fresh proof, the original terms and a
     where: { id },
     data: { submittedAt: new Date(Date.now() - 360000) },
   });
+  assert.equal(await canRetry(), true);
   const fresh = { ...(await confirmation()), retry: true };
   assert.equal((await post({ ...(await confirmation({ amount: '1' })), retry: true })).status, 409);
   nonce++;
+  assert.equal(await canRetry(), false);
   assert.equal((await post(fresh)).status, 409);
   nonce--;
   assert.equal(broadcasts.length, 1);

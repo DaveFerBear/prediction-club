@@ -57,10 +57,7 @@ export function useWithdrawal(slug: string, walletId: string) {
   const parsed = parsePusd(input);
   const sufficient =
     snapshot && parsed !== null && parsed > 0n && parsed <= BigInt(snapshot.available[asset]);
-  const canRetry =
-    !!pending &&
-    pending.nonce === snapshot?.nonce &&
-    Date.now() >= Date.parse(pending.submittedAt) + 300_000;
+  const canRetry = snapshot?.retryAvailable === true;
   function reset(error?: string) {
     set({ tag: 'edit', error });
   }

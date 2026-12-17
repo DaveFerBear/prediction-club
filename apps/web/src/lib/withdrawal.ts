@@ -53,6 +53,7 @@ export type WithdrawalSnapshot = Pick<
   primary: string | null;
   available: Record<WithdrawalAsset, string>;
   latest: WithdrawalRecord | null;
+  retryAvailable: boolean;
 };
 
 // The only permitted Safe action is a direct Polygon token transfer. Bind both

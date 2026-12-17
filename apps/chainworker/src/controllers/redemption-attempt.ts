@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { RelayClient } from '@polymarket/builder-relayer-client';
-import { prisma, Prisma } from '@prediction-club/db';
+import {
+  prisma,
+  Prisma,
+  hasRecentRedemption,
+  SAFE_SUBMISSION_WINDOW_MS,
+} from '@prediction-club/db';
 import { POLYMARKET_CONTRACTS as contracts } from '@prediction-club/shared/polymarket-contracts';
 import {
   erc1155Abi,
@@ -17,6 +22,7 @@ import { type ctfRedemption, redeemedPusd } from './ctf-redemption';
 // Pending only. A relay ID or transaction hash alone is never a verified payout.
 type Attempt = {
   metadata: string;
+  startedAt: number;
   safe: Address;
   conditionId: string;
   tokenId: string;
@@ -104,8 +110,12 @@ export async function redeemViaRelay(input: {
   };
 
   // Compare-and-set all progress, including the claim before any relay POST.
-  async function checkpoint(previous: Attempt | null, next: Attempt) {
-    const { count } = await prisma.predictionRoundMember.updateMany({
+  async function checkpoint(
+    previous: Attempt | null,
+    next: Attempt,
+    tx: Prisma.TransactionClient = prisma
+  ) {
+    const { count } = await tx.predictionRoundMember.updateMany({
       where: {
         id: member.id,
         userId: member.userId,
@@ -132,10 +142,30 @@ export async function redeemViaRelay(input: {
   let attempt: Attempt;
   if (member.redemptionAttempt == null) {
     if (!positionBalance || positionBalance <= 0n) throw new Error('No redeemable position');
-    attempt = await checkpoint(null, {
-      ...identity,
-      amount: positionBalance.toString(),
-      metadata: 'redemption:' + randomUUID(),
+    const { clubId } = round;
+    const { userId } = member;
+    attempt = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${clubId} FOR UPDATE`;
+      const withdrawal = await tx.withdrawal.findFirst({
+        where: {
+          clubWallet: { clubId, userId },
+          status: 'PENDING',
+          submittedAt: { gt: new Date(Date.now() - SAFE_SUBMISSION_WINDOW_MS) },
+        },
+        select: { id: true },
+      });
+      if (withdrawal || (await hasRecentRedemption(tx, clubId, userId)))
+        throw new Error('Waiting for a recent Safe transaction before redemption');
+      return checkpoint(
+        null,
+        {
+          ...identity,
+          startedAt: Date.now(),
+          amount: positionBalance.toString(),
+          metadata: 'redemption:' + randomUUID(),
+        },
+        tx
+      );
     });
     const response = await relay.execute([call], attempt.metadata);
     if (!response.transactionID) throw new Error('Ambiguous redemption submission');
