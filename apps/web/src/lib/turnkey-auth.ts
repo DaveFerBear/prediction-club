@@ -1,46 +1,47 @@
 import { createHash } from 'crypto';
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 
-const hexAddressPattern = /^0x[a-fA-F0-9]{40}$/;
+export type TurnkeyIdentity = {
+  turnkeySubOrgId: string;
+  turnkeyEndUserId: string;
+  walletAddress?: string;
+  email?: string;
+};
 
-const turnkeyDirectLoginSchema = z.object({
-  turnkeySubOrgId: z.string().min(1),
-  turnkeyEndUserId: z.string().min(1),
-  walletAddress: z.string().regex(hexAddressPattern).optional(),
-  email: z.string().email().optional(),
-});
+export const googleLogin = z
+  .object({
+    oidcToken: z.string().trim().min(1).max(8192),
+    providerName: z.literal('Google').optional(),
+  })
+  .strict();
 
-const turnkeyOidcLoginSchema = z.object({
-  oidcToken: z.string().min(1),
-  providerName: z.literal('Google').default('Google'),
-});
+const googleKeys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 
-export type TurnkeyIdentity = z.infer<typeof turnkeyDirectLoginSchema>;
-export type TurnkeyLoginInput =
-  | { mode: 'direct'; identity: TurnkeyIdentity }
-  | { mode: 'oidc'; oidcToken: string; providerName: 'Google' };
-
-export function parseTurnkeyLoginInput(payload: unknown): TurnkeyLoginInput {
-  const oidcParsed = turnkeyOidcLoginSchema.safeParse(payload);
-  if (oidcParsed.success) {
-    return {
-      mode: 'oidc',
-      oidcToken: oidcParsed.data.oidcToken.trim(),
-      providerName: oidcParsed.data.providerName,
-    };
+export async function verifyGoogleIdentity(
+  token: string,
+  nonce?: string,
+  audience = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID,
+  keys: JWTVerifyGetKey = googleKeys
+) {
+  if (!audience) throw new Error('Missing Google client ID');
+  const { payload } = await jwtVerify(token, keys, {
+    issuer: ['https://accounts.google.com', 'accounts.google.com'],
+    audience,
+    algorithms: ['RS256'],
+    requiredClaims: ['exp', 'sub', 'iat', 'email'],
+    ...(nonce ? { maxTokenAge: '5m' } : {}),
+  });
+  if (
+    payload.email_verified !== true ||
+    typeof payload.email !== 'string' ||
+    !payload.sub ||
+    (nonce && payload.nonce !== nonce) ||
+    (payload.azp && payload.azp !== audience)
+  ) {
+    throw new Error('Invalid Google identity');
   }
-
-  const parsed = turnkeyDirectLoginSchema.parse(payload);
-  return {
-    mode: 'direct',
-    identity: {
-      ...parsed,
-      turnkeySubOrgId: parsed.turnkeySubOrgId.trim(),
-      turnkeyEndUserId: parsed.turnkeyEndUserId.trim(),
-      walletAddress: parsed.walletAddress?.toLowerCase(),
-      email: parsed.email?.trim().toLowerCase(),
-    },
-  };
+  return { sub: payload.sub, email: payload.email.toLowerCase().trim() };
 }
 
 /**

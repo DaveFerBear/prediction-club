@@ -1,23 +1,20 @@
 import { NextRequest } from 'next/server';
-import { ZodError } from 'zod';
 import { apiError, apiResponse, validationError, serverError } from '@/lib/api';
 import { getOrCreateUserFromTurnkeyIdentity } from '@/lib/auth';
 import { setAppSessionCookie } from '@/lib/app-session';
-import { parseTurnkeyLoginInput } from '@/lib/turnkey-auth';
+import { googleLogin, verifyGoogleIdentity } from '@/lib/turnkey-auth';
 import { resolveTurnkeyIdentityFromOidcToken, TurnkeyOidcRelinkError } from '@/lib/turnkey-server';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const input = parseTurnkeyLoginInput(body);
-    const resolvedOidcIdentity =
-      input.mode === 'oidc'
-        ? await resolveTurnkeyIdentityFromOidcToken(input.oidcToken)
-        : null;
-    const identity = resolvedOidcIdentity ?? (input.mode === 'direct' ? input.identity : null);
-    if (!identity) {
-      throw new Error('Unable to resolve Turnkey identity');
-    }
+    const input = googleLogin.safeParse(await request.json().catch(() => null));
+    if (!input.success) return validationError('Sign in with Google.');
+    const { oidcToken } = input.data;
+    const claims = await verifyGoogleIdentity(oidcToken).catch(() => null);
+    if (!claims) return apiError('INVALID_IDENTITY', 'Sign in again with Google.', 401);
+    const identity = await resolveTurnkeyIdentityFromOidcToken(oidcToken);
+    if (identity.email !== claims.email)
+      return apiError('INVALID_IDENTITY', 'Check your Google account.', 401);
     const user = await getOrCreateUserFromTurnkeyIdentity(identity);
 
     if (!user.turnkeySubOrgId || !user.turnkeyEndUserId) {
@@ -40,43 +37,8 @@ export async function POST(request: NextRequest) {
       turnkeyEndUserId: user.turnkeyEndUserId,
     });
 
-    if (resolvedOidcIdentity) {
-      const eventName =
-        resolvedOidcIdentity.resolutionSource === 'email_relink'
-          ? 'oidc_miss_relinked_by_email'
-          : resolvedOidcIdentity.resolutionSource === 'new_suborg'
-            ? 'oidc_miss_created_new_suborg'
-            : 'oidc_match_found';
-      console.info('[auth:turnkey:login]', {
-        event: eventName,
-        userId: user.id,
-        turnkeySubOrgId: user.turnkeySubOrgId,
-        turnkeyEndUserId: user.turnkeyEndUserId,
-        email: user.email ?? null,
-      });
-      if (eventName === 'oidc_miss_created_new_suborg') {
-        console.info('[auth:turnkey:login]', {
-          event: 'orphan_suborg_review_candidate',
-          userId: user.id,
-          turnkeySubOrgId: user.turnkeySubOrgId,
-          email: user.email ?? null,
-        });
-      }
-    } else {
-      console.info('[auth:turnkey:login]', {
-        event: 'direct_identity_login',
-        userId: user.id,
-        turnkeySubOrgId: user.turnkeySubOrgId,
-        turnkeyEndUserId: user.turnkeyEndUserId,
-        email: user.email ?? null,
-      });
-    }
-
     return response;
   } catch (error) {
-    if (error instanceof ZodError) {
-      return validationError(error.errors[0]?.message ?? 'Invalid turnkey login payload');
-    }
     if (error instanceof TurnkeyOidcRelinkError) {
       console.error('[auth:turnkey:login]', {
         event: 'oidc_miss_existing_email_inaccessible_suborg',
@@ -89,7 +51,6 @@ export async function POST(request: NextRequest) {
         409
       );
     }
-    console.error('Error handling Turnkey login:', error);
     return serverError('Failed to initialize session');
   }
 }
