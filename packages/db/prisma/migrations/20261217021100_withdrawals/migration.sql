@@ -12,6 +12,7 @@ CREATE TABLE "Withdrawal" (
     "status" "WithdrawalStatus" NOT NULL DEFAULT 'PENDING',
     "txHash" TEXT,
     "relayId" TEXT,
+    "submittedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "Withdrawal_pkey" PRIMARY KEY ("id"),

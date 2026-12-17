@@ -154,6 +154,7 @@ model Withdrawal {
   status       WithdrawalStatus @default(PENDING)
   txHash       String?          @unique
   relayId      String?
+  submittedAt  DateTime         @default(now())
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 
