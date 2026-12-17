@@ -1,6 +1,7 @@
 import { prisma } from '@prediction-club/db';
 import { LedgerController } from '@/controllers';
 import { apiResponse, serverError } from '@/lib/api';
+import { aiModelForClub } from '@/lib/ai-managers';
 import { loadClubPerformance } from '@/lib/club-performance';
 
 export const dynamic = 'force-dynamic';
@@ -9,6 +10,7 @@ type HomeClub = {
   id: string;
   name: string;
   slug: string;
+  aiModel: string | null;
   description: string | null;
   isPublic: boolean;
   createdByUserId: string | null;
@@ -77,7 +79,7 @@ export async function GET() {
       include: {
         _count: {
           select: {
-            members: true,
+            members: { where: { status: 'ACTIVE' } },
             predictionRounds: true,
           },
         },
@@ -94,6 +96,7 @@ export async function GET() {
       id: club.id,
       name: club.name,
       slug: club.slug,
+      aiModel: aiModelForClub(club.slug),
       description: club.description,
       isPublic: club.isPublic,
       createdByUserId: club.createdByUserId,

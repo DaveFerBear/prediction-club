@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { formatUsdAmount } from '@prediction-club/shared';
 import { Minus, TrendingDown, TrendingUp } from 'lucide-react';
+import { AiBadge } from '@/components/ai-badge';
 import type { HomeClubItem } from '@/hooks';
 
 type ClubTickerProps = {
@@ -68,6 +69,7 @@ export function ClubTicker({ clubs }: ClubTickerProps) {
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold">{club.name}</div>
+                      {club.aiModel && <AiBadge model={club.aiModel} />}
                     </div>
                     <div
                       className={[

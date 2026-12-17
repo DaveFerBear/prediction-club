@@ -1,6 +1,12 @@
 import { prisma, type Prisma } from '@prediction-club/db';
 import { slugify } from '@prediction-club/shared';
-import { effectiveRoundStatus } from '@/lib/round-status';
+import { activeRoundWhere, effectiveRoundStatus } from '@/lib/round-status';
+import { memberAlias } from '@/lib/display-name';
+import { aiModelForClub } from '@/lib/ai-managers';
+
+function withAiModel<T extends { slug: string }>(club: T) {
+  return { ...club, aiModel: aiModelForClub(club.slug) };
+}
 
 export interface CreateClubInput {
   name: string;
@@ -27,7 +33,10 @@ export interface UpdateClubInput {
 }
 
 // An inaccessible slug and an unknown slug both miss the same query.
-export function visibleClubWhere(slug: string, viewerId: string | null): Prisma.ClubWhereUniqueInput {
+export function visibleClubWhere(
+  slug: string,
+  viewerId: string | null
+): Prisma.ClubWhereUniqueInput {
   if (!viewerId) return { slug, isPublic: true };
   return {
     slug,
@@ -124,7 +133,7 @@ export class ClubController {
         orderBy: { createdAt: 'desc' },
         include: {
           _count: {
-            select: { members: true, predictionRounds: true },
+            select: { members: { where: { status: 'ACTIVE' } }, predictionRounds: true },
           },
         },
       }),
@@ -132,7 +141,7 @@ export class ClubController {
     ]);
 
     return {
-      items: clubs,
+      items: clubs.map(withAiModel),
       total,
       page,
       pageSize,
@@ -153,7 +162,7 @@ export class ClubController {
         orderBy: { createdAt: 'desc' },
         include: {
           _count: {
-            select: { members: true, predictionRounds: true },
+            select: { members: { where: { status: 'ACTIVE' } }, predictionRounds: true },
           },
         },
       }),
@@ -161,7 +170,7 @@ export class ClubController {
     ]);
 
     return {
-      items: clubs,
+      items: clubs.map(withAiModel),
       total,
       page,
       pageSize,
@@ -182,14 +191,21 @@ export class ClubController {
     const club = await this.getDetails(visibleClubWhere(slug, viewerId));
     const member = club.members.some(({ userId }) => userId === viewerId);
     return {
-      ...club,
+      ...withAiModel(club),
+      activePredictionCount: await prisma.predictionRound.count({
+        where: { clubId: club.id, ...activeRoundWhere },
+      }),
       predictionRounds: club.predictionRounds.map(({ settledAt, ...round }) => ({
         ...round,
         status: effectiveRoundStatus({ ...round, settledAt }),
       })),
-      members: club.members.map(({ role, user }) => ({
+      members: club.members.map(({ id, role, user }) => ({
         role,
-        user: { ...user, walletAddress: member ? user.walletAddress : null },
+        user: {
+          ...user,
+          displayName: memberAlias(id),
+          walletAddress: member ? user.walletAddress : null,
+        },
       })),
     };
   }

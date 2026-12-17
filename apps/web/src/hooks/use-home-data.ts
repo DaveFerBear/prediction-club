@@ -6,6 +6,7 @@ export type HomeClubItem = {
   id: string;
   name: string;
   slug: string;
+  aiModel: string | null;
   description: string | null;
   isPublic: boolean;
   createdByUserId: string | null;
