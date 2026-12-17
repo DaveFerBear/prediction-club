@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatUnits } from 'viem';
+import { walletPusd } from '@/lib/club-setup';
 import { stakeBudget } from '@/lib/stake-budget';
 import {
   Accordion,
@@ -18,7 +19,7 @@ import {
 } from '@prediction-club/ui';
 import { useCreatePrediction } from '@/hooks/use-create-prediction';
 import { usePolymarketMarketData } from '@/hooks/use-polymarket-market-data';
-import { useMarketDetails, useMarketSearch, useClubWallet, type ClubDetail } from '@/hooks';
+import { useMarketDetails, useMarketSearch, useClubSetupStatus, type ClubDetail } from '@/hooks';
 import type { MarketItem } from '@/hooks/use-market-search';
 import { MarketCard } from '@/components/markets/market-card';
 import { MarketDetailsPanel } from '@/components/markets/market-details-panel';
@@ -110,10 +111,10 @@ function predictionFormReducer(
 }
 
 const stakeErrors = {
-  unavailable: 'Your Safe balance is unavailable.',
+  unavailable: 'We couldn’t check your club wallet balance.',
   invalid: 'Enter a pUSD amount with up to six decimal places.',
-  minimum: 'Minimum order amount is 1.00 pUSD.',
-  insufficient: 'Insufficient pUSD in the club wallet.',
+  minimum: 'The minimum is 1 pUSD per member.',
+  insufficient: 'Your club wallet doesn’t hold enough pUSD.',
 };
 
 function getEventTitle(event: MarketItem | null) {
@@ -259,13 +260,18 @@ export function ClubPredictionForm({
   const { createPrediction } = useCreatePrediction(clubSlug);
   const { fetchMarketDetails } = useMarketDetails();
   const { query, setQuery, searching, error, results, runSearch } = useMarketSearch();
-  const { wallet: clubWallet, isLoading: isWalletLoading } = useClubWallet(clubSlug);
-  const budget = stakeBudget(clubWallet?.pUsdBalance ?? null, state.betAmount);
-  const balanceDisplay = budget.display;
-  const commitAmount = budget.micros?.toString();
-
   const members = club.members ?? [];
-  const isAdmin = members.some((member) => member.user.id === viewerId && member.role === 'ADMIN');
+  const membership = members.find((member) => member.user.id === viewerId);
+  const isAdmin = membership?.role === 'ADMIN';
+  const { wallet: clubWallet, status: setupStatus } = useClubSetupStatus({
+    slug: clubSlug,
+    isMember: !!membership,
+  });
+  const isWalletLoading = setupStatus === 'loading';
+  const rawBalance = setupStatus === 'unavailable' ? null : (clubWallet?.pUsdBalance ?? null);
+  const walletBalance = walletPusd(rawBalance);
+  const budget = stakeBudget(rawBalance, state.betAmount);
+  const commitAmount = budget.micros?.toString();
 
   const outcomes = useMemo(
     () =>
@@ -408,7 +414,7 @@ export function ClubPredictionForm({
 
   const canSubmit =
     isAdmin &&
-    clubWallet?.automationReady &&
+    setupStatus === 'ready' &&
     !!commitAmount &&
     state.tag !== 'submitting' &&
     !!state.selectedMarket &&
@@ -537,7 +543,9 @@ export function ClubPredictionForm({
               </div>
             ) : (
               <>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Prefilled market</p>
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                  Prefilled market
+                </p>
                 <p className="font-medium">
                   {state.selectedMarket
                     ? getMarketTitle(state.selectedMarket)
@@ -695,10 +703,7 @@ export function ClubPredictionForm({
                         state.selectedMarket && getMarketKey(state.selectedMarket) === key
                       );
                       return (
-                        <div
-                          key={key}
-                          className="relative"
-                        >
+                        <div key={key} className="relative">
                           <MarketCard
                             market={market}
                             selected={isSelected}
@@ -796,7 +801,7 @@ export function ClubPredictionForm({
               disabled={!canPickBet}
             >
               <div className="flex flex-1 items-center">
-                <span>Bet amount</span>
+                <span>Amount per member</span>
                 <span className="ml-auto text-right text-xs text-muted-foreground">
                   {state.betAmount.trim() ? `${state.betAmount} pUSD` : 'Enter amount'}
                 </span>
@@ -811,7 +816,9 @@ export function ClubPredictionForm({
               {state.selectedOutcome && (
                 <div className="space-y-3">
                   <div className="space-y-2">
-                    <label className="text-sm font-medium">Amount per member (pUSD)</label>
+                    <label className="text-sm font-medium" htmlFor="prediction-amount">
+                      Amount per member (pUSD)
+                    </label>
                     <div className="space-y-3">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                         <div className="flex-1 space-y-2">
@@ -829,16 +836,18 @@ export function ClubPredictionForm({
                             }}
                           />
                           <div className="flex items-center justify-between text-xs text-muted-foreground">
-                            <span>$1.00 min</span>
+                            <span>1 pUSD minimum</span>
                             <span>
                               {isWalletLoading
                                 ? 'Checking wallet...'
-                                : `Safe balance: ${balanceDisplay} pUSD`}
+                                : walletBalance === null
+                                  ? 'Wallet balance unavailable'
+                                  : `Your wallet holds ${formatUnits(walletBalance, 6)} pUSD`}
                             </span>
                           </div>
                           {!isWalletLoading && budget.micros !== null && (
                             <div className="text-xs text-muted-foreground">
-                              Committing {budget.percent.toFixed(1)}% of club wallet ·{' '}
+                              Uses {budget.percent.toFixed(1)}% of your pUSD balance ·{' '}
                               {formatUnits(budget.micros * BigInt(members.length), 6)} pUSD total
                               across {members.length} {members.length === 1 ? 'member' : 'members'}
                             </div>
@@ -846,6 +855,8 @@ export function ClubPredictionForm({
                         </div>
                         <div className="w-full sm:w-36">
                           <Input
+                            id="prediction-amount"
+                            inputMode="decimal"
                             value={state.betAmount}
                             onChange={(e) =>
                               dispatch({ type: 'setBetAmount', amount: e.target.value })
@@ -858,23 +869,35 @@ export function ClubPredictionForm({
                   </div>
                   <div className="space-y-2">
                     <label className="text-sm font-medium" htmlFor="prediction-commentary">
-                      Commentary (optional, Markdown)
+                      Why this pick? (optional)
                     </label>
                     <textarea
+                      aria-describedby="prediction-visibility"
                       id="prediction-commentary"
                       value={commentary}
                       onChange={(event) => setCommentary(event.target.value)}
                       placeholder="Why this market and outcome?"
                       className="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
+                    <p id="prediction-visibility" className="text-xs text-muted-foreground">
+                      {club.isPublic
+                        ? 'Anyone can read your explanation.'
+                        : 'Club members can read this. It becomes public if the club goes public.'}
+                    </p>
                   </div>
-                  {!isWalletLoading && !clubWallet?.automationReady ? (
-                    <p className="text-sm text-muted-foreground">Check pUSD approvals in the club treasury.</p>
-                  ) : state.betAmount.trim() && budget.error ? (
+                  {isAdmin && !isWalletLoading && setupStatus !== 'ready' ? (
+                    <p className="text-sm text-muted-foreground">
+                      {setupStatus === 'fund'
+                        ? stakeErrors.insufficient
+                        : setupStatus === 'unavailable'
+                          ? stakeErrors.unavailable
+                          : 'Check your wallet setup on the club page before placing a prediction.'}
+                    </p>
+                  ) : isAdmin && !isWalletLoading && state.betAmount.trim() && budget.error ? (
                     <p className="text-sm text-muted-foreground">{stakeErrors[budget.error]}</p>
                   ) : null}
                   <Button type="submit" disabled={!canSubmit}>
-                    {state.tag === 'submitting' ? 'Creating...' : 'Create Prediction'}
+                    {state.tag === 'submitting' ? 'Placing…' : 'Place prediction'}
                   </Button>
                 </div>
               )}

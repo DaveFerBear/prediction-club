@@ -5,10 +5,6 @@ export function SiteFooter() {
     <footer className="border-t py-4">
       <div className="container flex flex-col items-center gap-2 text-xs text-muted-foreground sm:flex-row sm:justify-between">
         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-          <span className="inline-flex items-center gap-2 rounded-full border border-border/70 bg-background px-3 py-1 text-[13px] font-medium text-foreground">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" aria-hidden />
-            online
-          </span>
           <span className="inline-flex items-center rounded-full border border-border/70 bg-background px-3 py-1 text-[13px] font-medium text-muted-foreground">
             {appVersion}
           </span>
@@ -32,7 +28,7 @@ export function SiteFooter() {
               className="decoration-muted-foreground/40 underline-offset-4 hover:underline"
             >
               Polymarket
-            </a>{' '}
+            </a>
             .
           </span>
           <a

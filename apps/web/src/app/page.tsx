@@ -86,12 +86,12 @@ export default function HomePage() {
                 <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
                   <Link href="/clubs/create">
                     <Button size="lg" className="min-w-[140px] shadow-lg shadow-primary/15">
-                      Start a Club
+                      Start a club
                     </Button>
                   </Link>
                   <Link href="/clubs">
                     <Button variant="outline" size="lg" className="min-w-[140px] bg-background/70">
-                      Explore Clubs
+                      Explore clubs
                     </Button>
                   </Link>
                 </div>

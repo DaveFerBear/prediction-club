@@ -6,115 +6,12 @@ import { Badge, Card, CardContent } from '@prediction-club/ui';
 import { ChevronDown } from 'lucide-react';
 import type { PredictionRound } from '@/hooks';
 import { usePolymarketMarketData } from '@/hooks';
+import { predictionLabel } from '@/lib/prediction-labels';
 import { PredictionPriceChart } from './PredictionPriceChart';
 
 type PredictionRoundListItemProps = {
   round: PredictionRound;
 };
-
-function normalizeOutcome(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed.toLowerCase() : null;
-}
-
-function parseDateValue(value: string | null | undefined): Date | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date;
-}
-
-function formatAbsoluteDateTime(date: Date): string {
-  return date.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
-
-function formatRelativeDuration(targetDate: Date, now = new Date()): { text: string; isPast: boolean } {
-  const diffMs = targetDate.getTime() - now.getTime();
-  const isPast = diffMs < 0;
-  const absMs = Math.abs(diffMs);
-  const minuteMs = 60 * 1000;
-  const hourMs = 60 * minuteMs;
-  const dayMs = 24 * hourMs;
-  const weekMs = 7 * dayMs;
-
-  if (absMs < minuteMs) {
-    return { text: '<1m', isPast };
-  }
-
-  let remaining = absMs;
-  const parts: string[] = [];
-  const units = [
-    { suffix: 'w', ms: weekMs },
-    { suffix: 'd', ms: dayMs },
-    { suffix: 'h', ms: hourMs },
-    { suffix: 'm', ms: minuteMs },
-  ];
-
-  for (const unit of units) {
-    if (parts.length >= 2) break;
-    const count = Math.floor(remaining / unit.ms);
-    if (count <= 0) continue;
-    parts.push(`${count}${unit.suffix}`);
-    remaining -= count * unit.ms;
-  }
-
-  return { text: parts.join(' '), isPast };
-}
-
-function getResolveLabel(round: PredictionRound): string | null {
-  if (round.status === 'SETTLED') {
-    const resolvedDate = parseDateValue(round.resolvedAt);
-    if (!resolvedDate) return null;
-    return `Resolved ${formatAbsoluteDateTime(resolvedDate)}`;
-  }
-
-  if (round.status === 'RESOLVED') {
-    const resolvedDate = parseDateValue(round.resolvedAt);
-    if (!resolvedDate) return 'Resolved • awaiting payout redemption';
-    return `Resolved ${formatAbsoluteDateTime(resolvedDate)} • awaiting payout redemption`;
-  }
-
-  if (round.status !== 'PENDING' && round.status !== 'COMMITTED') {
-    return null;
-  }
-
-  const expectedDate = parseDateValue(round.marketEndAt);
-  if (!expectedDate) return null;
-
-  const relative = formatRelativeDuration(expectedDate);
-  const absolute = formatAbsoluteDateTime(expectedDate);
-
-  if (relative.isPast) {
-    return `Expected to resolve ${relative.text} ago • ${absolute}`;
-  }
-
-  return `Resolves in ${relative.text} • ${absolute}`;
-}
-
-function getStatusBadge(round: PredictionRound) {
-  const isSettled = round.status === 'SETTLED';
-  if (!isSettled) {
-    const open =
-      round.status === 'COMMITTED' || round.status === 'PENDING' || round.status === 'RESOLVED';
-    return <Badge variant={open ? 'default' : 'secondary'}>{round.status}</Badge>;
-  }
-
-  const normalizedOutcome = normalizeOutcome(round.outcome);
-  const normalizedTarget = normalizeOutcome(round.targetOutcome);
-
-  if (!normalizedOutcome || !normalizedTarget) {
-    return <Badge variant="secondary">SETTLED</Badge>;
-  }
-
-  const hitTarget = normalizedOutcome === normalizedTarget;
-  return <Badge variant={hitTarget ? 'success' : 'destructive'}>{`SETTLED · ${hitTarget ? 'HIT' : 'MISS'}`}</Badge>;
-}
 
 function computeReturnPercent(
   round: PredictionRound,
@@ -153,10 +50,7 @@ function ReturnBadge({ round }: { round: PredictionRound }) {
 
   const isPositive = returnPct >= 0;
   return (
-    <Badge
-      variant={isPositive ? 'success' : 'destructive'}
-      className="tabular-nums"
-    >
+    <Badge variant={isPositive ? 'success' : 'destructive'} className="tabular-nums">
       {isPositive ? '+' : ''}
       {returnPct.toFixed(1)}%
     </Badge>
@@ -235,7 +129,7 @@ function renderCommentary(markdown: string): ReactNode[] {
 
 export function PredictionRoundListItem(props: PredictionRoundListItemProps) {
   const { round } = props;
-  const resolveLabel = getResolveLabel(round);
+  const label = predictionLabel(round);
   const [chartExpanded, setChartExpanded] = useState(false);
   const hasOrderPrice = round.orderPrice != null;
 
@@ -257,10 +151,12 @@ export function PredictionRoundListItem(props: PredictionRoundListItemProps) {
             <div className="mt-1 text-xs text-muted-foreground">
               Created {new Date(round.createdAt).toLocaleDateString()}
             </div>
-            {resolveLabel ? <div className="mt-1 text-xs text-muted-foreground">{resolveLabel}</div> : null}
+            {label.detail && (
+              <div className="mt-1 text-xs text-muted-foreground">{label.detail}</div>
+            )}
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
-            {getStatusBadge(round)}
+            <Badge variant={label.variant}>{label.text}</Badge>
             <ReturnBadge round={round} />
           </div>
         </div>
@@ -268,14 +164,14 @@ export function PredictionRoundListItem(props: PredictionRoundListItemProps) {
         <div className="mt-4 grid gap-2 text-sm md:grid-cols-3">
           <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
             <div className="text-xs text-muted-foreground">Total stake</div>
-            <div className="break-words font-medium">${formatUsdAmount(round.stakeTotal)} USD</div>
+            <div className="break-words font-medium">${formatUsdAmount(round.stakeTotal)}</div>
           </div>
           <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
             <div className="text-xs text-muted-foreground">Participants</div>
             <div className="break-words font-medium">{round._count.members}</div>
           </div>
           <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
-            <div className="text-xs text-muted-foreground">Target outcome</div>
+            <div className="text-xs text-muted-foreground">Club pick</div>
             <div className="break-words font-medium">{round.targetOutcome}</div>
           </div>
         </div>
@@ -289,6 +185,7 @@ export function PredictionRoundListItem(props: PredictionRoundListItemProps) {
           <div className="mt-3">
             <button
               type="button"
+              aria-expanded={chartExpanded}
               onClick={() => setChartExpanded((prev) => !prev)}
               className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-[color:var(--club-text-primary)] transition-colors"
             >
