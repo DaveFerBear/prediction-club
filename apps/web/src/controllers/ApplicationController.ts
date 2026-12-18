@@ -72,12 +72,21 @@ export class ApplicationController {
     };
   }
 
-  static async viewerStatus(slug: string, userId: string) {
+  static async viewerApplication(slug: string, userId: string) {
     const row = await prisma.application.findFirst({
       where: { userId, club: { slug } },
-      select: { status: true },
+      select: { id: true, status: true },
     });
-    return row?.status ?? null;
+    return { status: row?.status ?? null, id: row?.status === 'PENDING' ? row.id : undefined };
+  }
+
+  static async cancel(clubSlug: string, applicationId: string, userId: string) {
+    // A review and a cancellation compete for the same pending row. A later
+    // request gets a new ID, so an old tab cannot cancel it.
+    const { count } = await prisma.application.deleteMany({
+      where: { id: applicationId, userId, status: 'PENDING', club: { slug: clubSlug } },
+    });
+    return count === 1;
   }
 
   static async apply({ clubSlug, userId, message }: ApplyInput) {

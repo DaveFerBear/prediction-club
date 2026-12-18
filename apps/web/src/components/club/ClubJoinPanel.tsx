@@ -1,14 +1,14 @@
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Clock3, X } from 'lucide-react';
 import { Button, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prediction-club/ui';
-import { useApplyToClub, type useClub } from '@/hooks';
+import { useClubApplicationActions, type useClub } from '@/hooks';
 import { signInHref } from '@/lib/sign-in';
 import { ClubActionPanel } from './ClubActionPanel';
 
 type Props = Pick<
   ReturnType<typeof useClub>,
-  'applicationStatus' | 'statusLoading' | 'statusError' | 'refresh'
+  'applicationStatus' | 'pendingApplicationId' | 'statusLoading' | 'statusError' | 'refresh'
 > & { slug: string; privateLink?: boolean };
 
 function requestNotice(status: Props['applicationStatus'], error: Props['statusError']) {
@@ -16,21 +16,19 @@ function requestNotice(status: Props['applicationStatus'], error: Props['statusE
     return {
       title: 'Couldn’t check your request',
       description: 'Try again to see whether the club received it.',
-      action: 'Try again',
     };
   }
   if (status === 'PENDING') {
     return {
       title: 'Request pending',
-      description: 'The club admin will review your request. Check back here for their answer.',
-      action: 'Check status',
+      description:
+        'A club admin will review your request. Cancelling deletes your message. You can apply again.',
     };
   }
   if (status === 'APPROVED') {
     return {
       title: 'Access unavailable',
       description: 'Contact the club admin about your membership.',
-      action: 'Check status',
     };
   }
   return null;
@@ -40,13 +38,16 @@ export function ClubJoinPanel({
   slug,
   privateLink = false,
   applicationStatus,
+  pendingApplicationId,
   statusLoading,
   statusError,
   refresh,
 }: Props) {
-  const { apply, isApplying, error, isAuthenticated } = useApplyToClub(slug);
+  const { apply, isApplying, applyError, cancel, isCancelling, cancelError, isAuthenticated } =
+    useClubApplicationActions(slug);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
+  const closeButton = useRef<HTMLButtonElement>(null);
   if (statusLoading) return <Skeleton aria-busy="true" className="h-32 rounded-xl" />;
 
   const notice = isAuthenticated ? requestNotice(applicationStatus, statusError) : null;
@@ -60,17 +61,48 @@ export function ClubJoinPanel({
 
   async function sendRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const result = await apply(message.trim() || undefined).catch(() => null);
-    if (result?.success) {
+    if (await apply(message.trim() || undefined)) {
       setMessage('');
       setOpen(false);
     }
   }
 
+  async function cancelRequest() {
+    if (pendingApplicationId && (await cancel(pendingApplicationId))) {
+      setOpen(false);
+    }
+  }
+
+  function noticeAction() {
+    if (statusError) {
+      return (
+        <Button variant="outline" onClick={refresh}>
+          Try again
+        </Button>
+      );
+    }
+    if (applicationStatus !== 'PENDING' || !pendingApplicationId) return null;
+    return (
+      <div className="space-y-2">
+        <Button
+          variant="outline"
+          className="text-destructive hover:bg-destructive/5 hover:text-destructive"
+          onClick={cancelRequest}
+          disabled={isCancelling}
+        >
+          {isCancelling ? 'Cancelling…' : 'Cancel request'}
+        </Button>
+        {cancelError && (
+          <p role="alert" className="text-sm text-destructive">
+            {cancelError.message}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   const action = notice ? (
-    <Button variant="outline" onClick={refresh}>
-      {notice.action}
-    </Button>
+    noticeAction()
   ) : !isAuthenticated ? (
     <Button asChild className="w-full">
       <Link href={signInHref('/clubs/' + encodeURIComponent(slug))}>
@@ -94,9 +126,9 @@ export function ClubJoinPanel({
           onChange={(event) => setMessage(event.target.value)}
         />
       </label>
-      {error && (
+      {applyError && (
         <p role="alert" className="text-sm text-destructive">
-          {error.message}
+          {applyError.message}
         </p>
       )}
       <Button type="submit" className="w-full" disabled={isApplying}>
@@ -134,6 +166,13 @@ export function ClubJoinPanel({
         sideOffset={8}
         collisionPadding={12}
         aria-label={title}
+        onOpenAutoFocus={(event) => {
+          // A second Enter should never cancel a request.
+          if (pendingApplicationId) {
+            event.preventDefault();
+            closeButton.current?.focus();
+          }
+        }}
         className="max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] overflow-y-auto rounded-lg p-5 shadow-lg"
       >
         <div className="mb-4 space-y-1.5">
@@ -142,6 +181,7 @@ export function ClubJoinPanel({
         </div>
         {action}
         <Button
+          ref={closeButton}
           variant="ghost"
           size="icon"
           className="absolute right-2 top-2 text-muted-foreground"

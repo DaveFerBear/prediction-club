@@ -27,13 +27,19 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
   try {
     const viewer = await getCurrentUser(request);
     const club = await ClubController.getForViewer(params.slug, viewer?.id ?? null);
-    const [activeCommittedVolume, byClub, viewerApplicationStatus] = await Promise.all([
+    const [activeCommittedVolume, byClub, application] = await Promise.all([
       LedgerController.getClubActiveCommitVolume({ clubId: club.id }),
       loadClubPerformance([club.id]),
-      viewer ? ApplicationController.viewerStatus(params.slug, viewer.id) : null,
+      viewer ? ApplicationController.viewerApplication(params.slug, viewer.id) : null,
     ]);
     const performance = byClub.get(club.id);
-    return apiResponse({ ...club, activeCommittedVolume, performance, viewerApplicationStatus });
+    return apiResponse({
+      ...club,
+      activeCommittedVolume,
+      performance,
+      viewerApplicationStatus: application?.status ?? null,
+      viewerPendingApplicationId: application?.id ?? null,
+    });
   } catch (error) {
     if (error instanceof ClubError && error.code === 'NOT_FOUND') {
       return notFoundError('Club');

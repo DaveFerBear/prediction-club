@@ -8,8 +8,7 @@ import { AuthError, requireAuth } from '@/lib/auth';
 export async function GET(request: NextRequest, { params }: { params: { slug: string } }) {
   try {
     const user = await requireAuth(request);
-    const status = await ApplicationController.viewerStatus(params.slug, user.id);
-    return apiResponse({ status });
+    return apiResponse(await ApplicationController.viewerApplication(params.slug, user.id));
   } catch (error) {
     if (error instanceof AuthError) return unauthorizedError(error.message);
     return serverError();

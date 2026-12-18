@@ -5,6 +5,7 @@ import { ApiError, useApi } from './use-api';
 import type { ApiResponse } from '@prediction-club/shared';
 
 type ApplicationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+type ViewerApplication = { status: ApplicationStatus | null; id?: string };
 export const ownApplicationKey = (slug: string) => `/api/clubs/${slug}/applications/me`;
 
 export interface ClubListItem {
@@ -36,6 +37,7 @@ export interface ClubDetail {
   activePredictionCount: number;
   aiModel?: string | null;
   viewerApplicationStatus: ApplicationStatus | null;
+  viewerPendingApplicationId: string | null;
   id: string;
   name: string;
   slug: string;
@@ -183,9 +185,9 @@ export function useClub(slug?: string) {
     { shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 404) }
   );
   const masked = detail.error instanceof ApiError && detail.error.status === 404;
-  const own = useSWR<ApiResponse<{ status: ApplicationStatus | null }>, Error>(
+  const own = useSWR<ApiResponse<ViewerApplication>, Error>(
     masked && isAuthenticated && slug ? ownApplicationKey(slug) : null,
-    (url: string) => fetch<ApiResponse<{ status: ApplicationStatus | null }>>(url)
+    (url: string) => fetch<ApiResponse<ViewerApplication>>(url)
   );
   const club = masked ? null : (detail.data?.data ?? null);
   return {
@@ -195,6 +197,9 @@ export function useClub(slug?: string) {
     applicationStatus: masked
       ? (own.data?.data?.status ?? null)
       : (club?.viewerApplicationStatus ?? null),
+    pendingApplicationId: masked
+      ? (own.data?.data?.id ?? null)
+      : (club?.viewerPendingApplicationId ?? null),
     statusLoading: own.isLoading,
     statusError: own.error,
     refresh: () => void Promise.allSettled([detail.mutate(), own.mutate()]),

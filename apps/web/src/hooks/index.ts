@@ -7,7 +7,7 @@ export { useCreatePrediction } from './use-create-prediction';
 export { usePolymarketMarketData } from './use-polymarket-market-data';
 export { usePolymarketPriceHistory } from './use-polymarket-price-history';
 export { useUserBalance } from './use-user-balance';
-export { useApplyToClub } from './use-apply-to-club';
+export { useClubApplicationActions } from './use-club-application-actions';
 export { useClubBalance } from './use-club-balance';
 export { useClubWallet } from './use-club-wallet';
 export { useClubSetupStatus } from './use-club-setup-status';

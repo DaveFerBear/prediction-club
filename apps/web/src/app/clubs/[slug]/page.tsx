@@ -39,10 +39,11 @@ export default function ClubPublicPage({ params: { slug } }: { params: { slug: s
   const review = useReviewApplication(slug);
   const join = (privateLink = false) => (
     <ClubJoinPanel
-      key={slug + user?.id}
+      key={`${slug}:${user?.id}:${detail.pendingApplicationId}`}
       slug={slug}
       privateLink={privateLink}
       applicationStatus={detail.applicationStatus}
+      pendingApplicationId={detail.pendingApplicationId}
       statusLoading={detail.statusLoading}
       statusError={detail.statusError}
       refresh={detail.refresh}
