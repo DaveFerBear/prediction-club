@@ -35,7 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen [container-type:inline-size]">
         {!newOrdersEnabled && <SiteBanner id="orders-paused">{ordersPausedMessage}</SiteBanner>}
         <Providers>
-          <div className="mx-auto max-w-[1152px] px-2 py-3 sm:p-6">
+          <div className="mx-auto max-w-[1152px] px-2 py-3 has-[.home-page]:pt-0 sm:p-6">
             <div className="page-frame">{children}</div>
             <SiteFooter />
           </div>

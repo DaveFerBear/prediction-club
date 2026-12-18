@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { formatUsdAmount } from '@prediction-club/shared';
-import { Badge, Skeleton } from '@prediction-club/ui';
+import { Badge, cn, Skeleton } from '@prediction-club/ui';
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, X } from 'lucide-react';
 import type { PredictionRound } from '@/hooks';
 import type { HomePick } from '@/hooks/use-home-data';
@@ -237,9 +237,15 @@ export function PredictionRoundListItem({
   const { question, answer, explanation } = predictionCopy(round);
   const label = predictionLabel(round);
   const { reasoning, metadata } = commentaryParts(round.commentary);
+  const preview = previewHref !== undefined;
   return (
     <article
-      className={`rounded-lg border bg-muted px-4 pb-1 pt-[15px] [overflow-wrap:anywhere] max-[410px]:px-[13px] max-[410px]:pb-0.5 max-[410px]:pt-3 ${previewHref ? 'flex flex-1 flex-col' : ''}`}
+      className={cn(
+        'rounded-lg border bg-muted [overflow-wrap:anywhere]',
+        preview
+          ? 'flex flex-1 flex-col px-3.5 pt-3'
+          : 'px-4 pb-1 pt-[15px] max-[410px]:px-[13px] max-[410px]:pb-0.5 max-[410px]:pt-3'
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-muted-foreground">
         <span>
@@ -254,20 +260,33 @@ export function PredictionRoundListItem({
         </span>
         <ResultBadge label={label} settled={round.status === 'SETTLED'} />
       </div>
-      <h3 className="mb-[9px] mt-[13px] text-xl leading-tight max-[410px]:text-lg max-[410px]:leading-tight">
+      <h3
+        className={
+          preview
+            ? 'mb-1.5 mt-2 text-lg leading-tight sm:line-clamp-3'
+            : 'mb-[9px] mt-[13px] text-xl leading-tight max-[410px]:text-lg max-[410px]:leading-tight'
+        }
+      >
         {question}
       </h3>
-      <div className="mb-[13px] max-w-prose">
-        <p className="text-[15px] font-[650] text-brand">{answer}</p>
+      <div className={cn('max-w-prose', preview ? 'mb-2' : 'mb-[13px]')}>
+        <p className={cn('text-[15px] font-[650] text-brand', preview && 'sm:truncate')}>
+          {answer}
+        </p>
         {reasoning && (
           <div
-            className={`mt-[5px] leading-normal text-muted-foreground ${previewHref ? 'line-clamp-4' : ''}`}
+            className={cn(
+              'mt-[5px] text-muted-foreground',
+              preview
+                ? 'line-clamp-3 leading-5 [@media(max-height:680px)]:line-clamp-2'
+                : 'leading-normal'
+            )}
           >
             {renderCommentary(reasoning)}
           </div>
         )}
       </div>
-      {previewHref !== undefined ? (
+      {preview ? (
         <Link
           href={previewHref}
           prefetch={false}

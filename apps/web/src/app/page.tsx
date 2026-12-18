@@ -16,14 +16,14 @@ export default function HomePage() {
     <>
       <Header />
       <main className="home-page container">
-        <div className="home-fade py-7 text-center sm:py-10">
-          <h1 className="text-balance text-[36px] leading-[1.08] tracking-[-0.045em] sm:text-5xl lg:text-[54px]">
+        <div className="home-fade py-6 text-center sm:py-[clamp(12px,20vh-116px,40px)]">
+          <h1 className="text-balance text-[36px] leading-[1.08] tracking-[-0.045em] sm:text-[clamp(40px,6.25vh,54px)] sm:leading-none">
             Trade predictions together.
           </h1>
-          <p className="mt-3 text-balance text-base leading-normal text-muted-foreground sm:text-lg">
+          <p className="mt-2 text-balance text-base leading-normal text-muted-foreground sm:text-lg">
             Create, discover, and join prediction clubs.
           </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+          <div className="mt-4 flex flex-wrap justify-center gap-2.5">
             <Button asChild size="lg" className="max-sm:px-4">
               <Link href="/clubs">Explore clubs</Link>
             </Button>
@@ -36,9 +36,13 @@ export default function HomePage() {
           </p>
         </div>
         {isLoading ? (
-          <div aria-busy="true" className="mb-8 flex justify-center gap-5">
-            <Skeleton className="h-96 w-full max-w-[421px] rounded-xl" />
-            <Skeleton className="hidden h-96 w-[421px] rounded-xl lg:block" />
+          <div
+            aria-busy="true"
+            className="full-bleed mb-11 mt-3 flex h-[344px] justify-center gap-4 px-5 [@media(max-height:680px)]:h-[324px]"
+          >
+            <Skeleton className="w-full max-w-[380px] rounded-xl" />
+            <Skeleton className="hidden w-[380px] rounded-xl md:block" />
+            <Skeleton className="hidden w-[380px] rounded-xl xl:block" />
           </div>
         ) : (
           <FeaturedClubs clubs={data.clubs} />

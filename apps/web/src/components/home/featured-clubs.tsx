@@ -23,7 +23,7 @@ export function FeaturedClubs({ clubs }: { clubs: HomeClubItem[] }) {
     <section
       aria-label="Featured clubs"
       tabIndex={0}
-      className="full-bleed relative mb-7 flex cursor-grab snap-x snap-proximity overflow-x-auto overscroll-x-contain py-4 [scrollbar-width:none] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand active:cursor-grabbing sm:snap-none [&::-webkit-scrollbar]:hidden"
+      className="full-bleed relative mb-7 flex cursor-grab snap-x snap-proximity overflow-x-auto overscroll-x-contain pb-4 pt-3 [scrollbar-width:none] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand active:cursor-grabbing sm:snap-none [&::-webkit-scrollbar]:hidden"
       onDragStart={(event) => event.preventDefault()}
       onPointerDown={(event) => {
         if (event.pointerType !== 'mouse' || event.button !== 0) return;
@@ -53,9 +53,9 @@ export function FeaturedClubs({ clubs }: { clubs: HomeClubItem[] }) {
           <div
             key={club.id}
             ref={club.slug === 'daily-sports' ? positionFirstPick : undefined}
-            className="flex min-w-0 max-w-[441px] shrink-0 grow-0 basis-[calc(100%-2rem)] snap-center select-none px-1.5 first:ml-auto last:mr-auto sm:px-2.5"
+            className="flex min-w-0 max-w-[396px] shrink-0 grow-0 basis-[calc(100%-2rem)] snap-center select-none px-1.5 first:ml-auto last:mr-auto sm:px-2"
           >
-            <div className="flex w-full min-w-0 flex-col gap-3 rounded-xl border bg-card p-3 shadow-paper sm:gap-[17px] sm:p-[19px]">
+            <div className="flex w-full min-w-0 flex-col gap-2.5 rounded-xl border bg-card p-3 shadow-paper sm:p-3.5">
               <ClubHeroPanel club={club} href={href} />
               <PredictionRoundListItem round={pick} previewHref={href} />
             </div>
