@@ -1,7 +1,8 @@
 import Link from 'next/link';
-import { useState } from 'react';
-import { Button, Input, Skeleton } from '@prediction-club/ui';
-import { useApplyToClub, useAppSession, type useClub } from '@/hooks';
+import { useState, type FormEvent } from 'react';
+import { Clock3, X } from 'lucide-react';
+import { Button, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prediction-club/ui';
+import { useApplyToClub, type useClub } from '@/hooks';
 import { signInHref } from '@/lib/sign-in';
 import { ClubActionPanel } from './ClubActionPanel';
 
@@ -9,6 +10,31 @@ type Props = Pick<
   ReturnType<typeof useClub>,
   'applicationStatus' | 'statusLoading' | 'statusError' | 'refresh'
 > & { slug: string; privateLink?: boolean };
+
+function requestNotice(status: Props['applicationStatus'], error: Props['statusError']) {
+  if (error) {
+    return {
+      title: 'Couldn’t check your request',
+      description: 'Try again to see whether the club received it.',
+      action: 'Try again',
+    };
+  }
+  if (status === 'PENDING') {
+    return {
+      title: 'Request pending',
+      description: 'The club admin will review your request. Check back here for their answer.',
+      action: 'Check status',
+    };
+  }
+  if (status === 'APPROVED') {
+    return {
+      title: 'Access unavailable',
+      description: 'Contact the club admin about your membership.',
+      action: 'Check status',
+    };
+  }
+  return null;
+}
 
 export function ClubJoinPanel({
   slug,
@@ -19,115 +45,112 @@ export function ClubJoinPanel({
   refresh,
 }: Props) {
   const { apply, isApplying, error, isAuthenticated } = useApplyToClub(slug);
-  const { isLoading } = useAppSession();
+  const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
-  if (isLoading || statusLoading) return <Skeleton aria-busy="true" className="h-32 rounded-xl" />;
-  if (isAuthenticated && statusError) {
-    return (
-      <ClubActionPanel
-        title="Couldn’t check your request"
-        description="Try again to see whether the club received it."
-        primaryAction={
-          <Button variant="outline" onClick={refresh}>
-            Try again
-          </Button>
-        }
-      />
-    );
-  }
-  if (isAuthenticated && applicationStatus === 'PENDING') {
-    return (
-      <ClubActionPanel
-        title="Request pending"
-        description="The club admin will review your request. Check back here for their answer."
-        primaryAction={
-          <Button variant="outline" onClick={refresh}>
-            Check status
-          </Button>
-        }
-      />
-    );
-  }
-  if (isAuthenticated && applicationStatus === 'APPROVED') {
-    return (
-      <ClubActionPanel
-        title="Access unavailable"
-        description="Contact the club admin about your membership."
-        primaryAction={
-          <Button variant="outline" onClick={refresh}>
-            Check status
-          </Button>
-        }
-      />
-    );
-  }
+  if (statusLoading) return <Skeleton aria-busy="true" className="h-32 rounded-xl" />;
+
+  const notice = isAuthenticated ? requestNotice(applicationStatus, statusError) : null;
   const declined = isAuthenticated && applicationStatus === 'REJECTED';
-  const title = declined
-    ? 'Request declined'
-    : privateLink
-      ? 'Have a private club link?'
-      : 'Join this club';
-  const description = declined
-    ? 'The admin declined your last request. You can apply again with a new message.'
-    : 'Once you join and allow trading, the club’s picks use your club balance automatically.';
-  if (!privateLink && !isAuthenticated) {
-    return (
-      <div className="text-center">
-        <Button asChild className="w-full">
-          <Link href={signInHref('/clubs/' + encodeURIComponent(slug))}>Sign in to join</Link>
-        </Button>
-        <p className="mx-auto mt-[9px] max-w-[310px] text-[13px] leading-[1.4] text-muted-foreground">
-          {description}
-        </p>
-      </div>
-    );
+  const title =
+    notice?.title ??
+    (declined ? 'Request declined' : privateLink ? 'Have a private club link?' : 'Request to join');
+  const description =
+    notice?.description ??
+    'Once you join and allow trading, the club’s picks use your club balance automatically.';
+
+  async function sendRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const result = await apply(message.trim() || undefined).catch(() => null);
+    if (result?.success) {
+      setMessage('');
+      setOpen(false);
+    }
   }
-  return (
-    <ClubActionPanel
-      title={title}
-      description={description}
-      primaryAction={
-        isAuthenticated ? (
-          <Button
-            className="w-full"
-            disabled={isApplying}
-            onClick={() =>
-              void apply(message.trim() || undefined)
-                .then(() => setMessage(''))
-                .catch(() => undefined)
-            }
-          >
-            {isApplying
-              ? 'Sending…'
-              : declined
-                ? 'Request again'
-                : privateLink
-                  ? 'Request access'
-                  : 'Request to join'}
-          </Button>
-        ) : (
-          <Button asChild className="w-full">
-            <Link href={signInHref('/clubs/' + encodeURIComponent(slug))}>
-              Sign in to request access
-            </Link>
-          </Button>
-        )
-      }
-    >
-      {isAuthenticated && (
-        <Input
+
+  const action = notice ? (
+    <Button variant="outline" onClick={refresh}>
+      {notice.action}
+    </Button>
+  ) : !isAuthenticated ? (
+    <Button asChild className="w-full">
+      <Link href={signInHref('/clubs/' + encodeURIComponent(slug))}>
+        {privateLink ? 'Sign in to request access' : 'Sign in to join'}
+      </Link>
+    </Button>
+  ) : (
+    <form className="space-y-3 text-left" onSubmit={sendRequest}>
+      {declined && <p>You can apply again with a new message.</p>}
+      <label className="block space-y-1.5">
+        <span className="font-semibold">
+          Message to club admins{' '}
+          <span className="font-normal text-muted-foreground">(optional)</span>
+        </span>
+        <textarea
+          className="block w-full resize-y rounded-md border bg-background px-3 py-2 text-base focus-visible:outline-brand sm:text-sm"
+          rows={3}
           value={message}
           maxLength={500}
+          disabled={isApplying}
           onChange={(event) => setMessage(event.target.value)}
-          aria-label="Message to club admins"
-          placeholder="Message (optional)"
         />
-      )}
+      </label>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error.message}
         </p>
       )}
-    </ClubActionPanel>
+      <Button type="submit" className="w-full" disabled={isApplying}>
+        {isApplying
+          ? 'Sending…'
+          : declined
+            ? 'Request again'
+            : privateLink
+              ? 'Request access'
+              : 'Send request'}
+      </Button>
+    </form>
+  );
+
+  if (privateLink) {
+    return <ClubActionPanel title={title} description={description} primaryAction={action} />;
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          size="sm"
+          variant={notice ? 'secondary' : 'default'}
+          className="shrink-0 gap-1.5 rounded-full max-[375px]:px-2 max-[375px]:text-xs"
+        >
+          {notice && applicationStatus === 'PENDING' && (
+            <Clock3 aria-hidden size={14} className="max-[375px]:hidden" />
+          )}
+          {notice?.title ?? (declined ? 'Request again' : 'Request to join')}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={8}
+        collisionPadding={12}
+        aria-label={title}
+        className="max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] overflow-y-auto rounded-lg p-5 shadow-lg"
+      >
+        <div className="mb-4 space-y-1.5">
+          <h2 className="pr-8 text-lg">{title}</h2>
+          <p className="text-muted-foreground">{description}</p>
+        </div>
+        {action}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="absolute right-2 top-2 text-muted-foreground"
+          aria-label="Close"
+          onClick={() => setOpen(false)}
+        >
+          <X aria-hidden size={18} />
+        </Button>
+      </PopoverContent>
+    </Popover>
   );
 }

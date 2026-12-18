@@ -22,7 +22,7 @@ export function ClubHeroPanel({ club, membershipLabel, href }: ClubHeroPanelProp
             </Link>
           </h2>
         ) : (
-          <h1 className={heading}>{title}</h1>
+          <h1 className={`${heading} max-[375px]:text-lg`}>{title}</h1>
         )}
         <div className="mt-[3px] text-[13px] text-muted-foreground">
           {club.isPublic ? 'Public club' : 'Private club'}

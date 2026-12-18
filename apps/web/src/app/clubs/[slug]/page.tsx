@@ -97,13 +97,15 @@ export default function ClubPublicPage({ params: { slug } }: { params: { slug: s
                 club={club}
                 membershipLabel={membership ? (isAdmin ? 'Admin' : 'Member') : null}
               />
-              {membership && (
+              {membership ? (
                 <a
                   className="shrink-0 py-2 text-[13px] font-semibold text-brand hover:underline"
                   href="#club-treasury"
                 >
                   Your wallet
                 </a>
+              ) : (
+                join()
               )}
             </div>
             <section className="my-[17px]">
@@ -127,23 +129,19 @@ export default function ClubPublicPage({ params: { slug } }: { params: { slug: s
                 </Card>
               )}
             </section>
-            <div id="club-actions" className="scroll-mt-6 space-y-4">
-              {membership ? (
-                <>
-                  <ClubMemberActions
-                    slug={slug}
-                    aiModel={club.aiModel}
-                    isAdmin={isAdmin}
-                    setup={setup}
-                  />
-                  <section id="club-treasury" className="scroll-mt-6">
-                    <ClubTreasuryCard slug={slug} aiModel={club.aiModel} setup={setup} />
-                  </section>
-                </>
-              ) : (
-                join()
-              )}
-            </div>
+            {membership && (
+              <div id="club-actions" className="scroll-mt-6 space-y-4">
+                <ClubMemberActions
+                  slug={slug}
+                  aiModel={club.aiModel}
+                  isAdmin={isAdmin}
+                  setup={setup}
+                />
+                <section id="club-treasury" className="scroll-mt-6">
+                  <ClubTreasuryCard slug={slug} aiModel={club.aiModel} setup={setup} />
+                </section>
+              </div>
+            )}
             <a
               className="mx-auto mt-3 block w-fit py-1 text-[13px] font-semibold text-brand hover:underline lg:hidden"
               href="#club-stats"
