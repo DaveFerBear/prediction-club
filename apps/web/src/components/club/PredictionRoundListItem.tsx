@@ -7,6 +7,7 @@ import { formatUsdAmount } from '@prediction-club/shared';
 import { Badge, Skeleton } from '@prediction-club/ui';
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, X } from 'lucide-react';
 import type { PredictionRound } from '@/hooks';
+import type { HomePick } from '@/hooks/use-home-data';
 import { usePolymarketMarketData } from '@/hooks';
 import { predictionCopy } from '@/lib/prediction-copy';
 import { predictionLabel } from '@/lib/prediction-labels';
@@ -232,12 +233,14 @@ function MarketDetails({
 export function PredictionRoundListItem({
   round,
   previewHref,
-}: PredictionRoundListItemProps & { previewHref?: string }) {
+}: { round: PredictionRound; previewHref?: never } | { round: HomePick; previewHref: string }) {
   const { question, answer, explanation } = predictionCopy(round);
   const label = predictionLabel(round);
   const { reasoning, metadata } = commentaryParts(round.commentary);
   return (
-    <article className="rounded-lg border bg-muted px-4 pb-1 pt-[15px] [overflow-wrap:anywhere] max-[410px]:px-[13px] max-[410px]:pb-0.5 max-[410px]:pt-3">
+    <article
+      className={`rounded-lg border bg-muted px-4 pb-1 pt-[15px] [overflow-wrap:anywhere] max-[410px]:px-[13px] max-[410px]:pb-0.5 max-[410px]:pt-3 ${previewHref ? 'flex flex-1 flex-col' : ''}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-muted-foreground">
         <span>
           Club pick ·{' '}
@@ -264,10 +267,11 @@ export function PredictionRoundListItem({
           </div>
         )}
       </div>
-      {previewHref ? (
+      {previewHref !== undefined ? (
         <Link
           href={previewHref}
-          className="flex min-h-11 items-center justify-between border-t text-[13px] font-semibold hover:text-brand"
+          prefetch={false}
+          className="mt-auto flex min-h-11 items-center justify-between border-t text-[13px] font-semibold hover:text-brand"
         >
           See the full pick <ArrowRight aria-hidden size={16} />
         </Link>

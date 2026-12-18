@@ -93,6 +93,23 @@
 }
 
 @layer components {
+  .page-frame:not(:has(> .home-page)) {
+    @apply overflow-clip rounded-xl border bg-background shadow-paper;
+  }
+
+  .home-fade {
+    background: radial-gradient(
+      ellipse at center,
+      hsl(var(--background) / 0.8) 36%,
+      transparent 74%
+    );
+  }
+
+  /* Span the document width without counting the browser's scrollbar. */
+  .full-bleed {
+    margin-inline: calc(50% - 50cqw);
+  }
+
   .disclosure {
     @apply border-t;
   }
@@ -135,11 +152,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .logo-spin-anim {
-      animation: none;
-      transform: none;
-    }
-
-    .home-ticker-track {
       animation: none;
       transform: none;
     }

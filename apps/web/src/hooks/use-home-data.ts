@@ -1,6 +1,20 @@
 import useSWR from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
 import { useApi } from './use-api';
+import type { PredictionRound } from './use-club-queries';
+
+export type HomePick = Pick<
+  PredictionRound,
+  | 'id'
+  | 'marketTitle'
+  | 'marketEndAt'
+  | 'targetOutcome'
+  | 'outcome'
+  | 'status'
+  | 'createdAt'
+  | 'resolvedAt'
+  | 'commentary'
+>;
 
 export type HomeClubItem = {
   id: string;
@@ -11,6 +25,7 @@ export type HomeClubItem = {
   isPublic: boolean;
   createdByUserId: string | null;
   allTimeCommittedVolume: string;
+  latestPick: HomePick | null;
   performance: {
     days: number;
     navStart: string;

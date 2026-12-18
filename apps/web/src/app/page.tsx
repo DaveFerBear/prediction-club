@@ -11,45 +11,41 @@ import { useHomeData } from '@/hooks';
 export default function HomePage() {
   const { data, error, isLoading } = useHomeData();
   const { medianSimpleReturn30d: median, totalAllTimeVolume, publicClubCount } = data.kpis;
-  const hasPicks = data.clubs.some((club) => club._count.predictionRounds > 0);
 
   return (
     <>
       <Header />
-      <main className="container">
-        <div
-          className={`grid grid-cols-1 items-center gap-7 py-6 sm:gap-10 sm:py-10 lg:px-5 lg:py-12 ${hasPicks || isLoading ? 'lg:grid-cols-[1fr_421px]' : ''}`}
-        >
-          <div className="mx-auto w-full max-w-lg">
-            <h1 className="text-balance text-[36px] leading-[1.08] tracking-[-0.045em] sm:text-5xl lg:text-[54px]">
-              Trade predictions together.
-            </h1>
-            <p className="mt-4 max-w-sm text-pretty text-base leading-normal text-muted-foreground sm:text-lg">
-              See what clubs predict, read their reasoning, and check the results.
-            </p>
-            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
-              <Button asChild size="lg">
-                <Link href="/clubs">Explore clubs</Link>
-              </Button>
-              <Button asChild variant="outline" size="lg">
-                <Link href="/clubs/create">Start a club</Link>
-              </Button>
-            </div>
-            <p className="mt-[9px] text-center text-[13px] text-muted-foreground sm:text-left">
-              Browse public picks without an account or a wallet.
-            </p>
+      <main className="home-page container">
+        <div className="home-fade py-7 text-center sm:py-10">
+          <h1 className="text-balance text-[36px] leading-[1.08] tracking-[-0.045em] sm:text-5xl lg:text-[54px]">
+            Trade predictions together.
+          </h1>
+          <p className="mt-3 text-balance text-base leading-normal text-muted-foreground sm:text-lg">
+            Create, discover, and join prediction clubs.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+            <Button asChild size="lg" className="max-sm:px-4">
+              <Link href="/clubs">Explore clubs</Link>
+            </Button>
+            <Button asChild variant="outline" size="lg" className="max-sm:px-4">
+              <Link href="/clubs/create">Start a club</Link>
+            </Button>
           </div>
-          {isLoading ? (
-            <Skeleton aria-busy="true" className="h-80 rounded-xl" />
-          ) : hasPicks ? (
-            <div className="mx-auto w-full min-w-0 max-w-[421px]">
-              <FeaturedClubs clubs={data.clubs} />
-            </div>
-          ) : null}
+          <p className="mt-[9px] text-[13px] text-muted-foreground">
+            Browse public picks without an account or a wallet.
+          </p>
         </div>
+        {isLoading ? (
+          <div aria-busy="true" className="mb-8 flex justify-center gap-5">
+            <Skeleton className="h-96 w-full max-w-[421px] rounded-xl" />
+            <Skeleton className="hidden h-96 w-[421px] rounded-xl lg:block" />
+          </div>
+        ) : (
+          <FeaturedClubs clubs={data.clubs} />
+        )}
 
-        <section className="grid gap-6 border-t py-6 sm:py-8 md:grid-cols-2 md:gap-12 lg:px-5">
-          <div>
+        <section className="grid gap-6 pb-6 pt-3 sm:pb-8 md:grid-cols-2 md:gap-12">
+          <div className="home-fade">
             <h2 className="mb-3 text-xl">How it works</h2>
             <details className="disclosure">
               <summary>What does a club do?</summary>
@@ -74,7 +70,7 @@ export default function HomePage() {
               </p>
             </details>
           </div>
-          <div className="min-w-0">
+          <div className="home-fade min-w-0">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-xl">Public clubs</h2>
               <Link href="/clubs" className="text-[13px] font-semibold text-brand hover:underline">

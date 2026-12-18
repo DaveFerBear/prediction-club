@@ -1,77 +1,67 @@
-import { useState } from 'react';
-import Link from 'next/link';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { Button, Skeleton } from '@prediction-club/ui';
-import { type HomeClubItem, usePredictionRounds } from '@/hooks';
+import { useRef } from 'react';
+import type { HomeClubItem } from '@/hooks';
 import { ClubHeroPanel } from '@/components/club/ClubHeroPanel';
 import { PredictionRoundListItem } from '@/components/club/PredictionRoundListItem';
 
+// Start with Daily Sports and center as many complete cards as fit.
+// A stable ref leaves the reader's scroll position alone on data refresh.
+function positionFirstPick(card: HTMLDivElement | null) {
+  const row = card?.parentElement;
+  if (!card || !row || !card.offsetWidth) return;
+  const count = Math.floor(row.clientWidth / card.offsetWidth);
+  row.scrollLeft = card.offsetLeft - (row.clientWidth - count * card.offsetWidth) / 2;
+}
+
 export function FeaturedClubs({ clubs }: { clubs: HomeClubItem[] }) {
-  const [selectedSlug, setSelectedSlug] = useState<string>();
-  const featured = clubs.filter((club) => club.isPublic && club._count.predictionRounds > 0);
-  const club =
-    featured.find((item) => item.slug === selectedSlug) ??
-    featured.find((item) => item.slug === 'daily-sports') ??
-    featured[0];
-  const { predictionRounds, isLoading, error, refresh } = usePredictionRounds(club?.slug, 1);
-
-  if (!club) return null;
-
-  const href = '/clubs/' + club.slug;
-  const latest = predictionRounds[0];
-  const move = (direction: number) => {
-    const index = (featured.indexOf(club) + direction + featured.length) % featured.length;
-    setSelectedSlug(featured[index].slug);
-  };
+  const drag = useRef<{ x: number; left: number } | null>(null);
+  const featured = clubs.flatMap((club) =>
+    club.isPublic && club.latestPick ? [{ club, pick: club.latestPick }] : []
+  );
+  if (!featured.length) return null;
 
   return (
     <section
       aria-label="Featured clubs"
-      className="min-w-0 space-y-[17px] sm:rounded-xl sm:border sm:bg-card sm:p-[19px] sm:shadow-paper"
+      tabIndex={0}
+      className="full-bleed relative mb-7 flex cursor-grab snap-x snap-proximity overflow-x-auto overscroll-x-contain py-4 [scrollbar-width:none] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand active:cursor-grabbing sm:snap-none [&::-webkit-scrollbar]:hidden"
+      onDragStart={(event) => event.preventDefault()}
+      onPointerDown={(event) => {
+        if (event.pointerType !== 'mouse' || event.button !== 0) return;
+        drag.current = { x: event.clientX, left: event.currentTarget.scrollLeft };
+      }}
+      onPointerMove={(event) => {
+        if (!drag.current || event.buttons !== 1 || event.pointerType !== 'mouse') return;
+        const row = event.currentTarget;
+        const distance = event.clientX - drag.current.x;
+        // Let links receive normal clicks. Capture only an intentional drag.
+        if (!row.hasPointerCapture(event.pointerId)) {
+          if (Math.abs(distance) < 5) return;
+          row.setPointerCapture(event.pointerId);
+        }
+        row.scrollLeft = drag.current.left - distance;
+      }}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+      }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0" aria-live="polite" aria-atomic="true">
-          <ClubHeroPanel club={club} href={href} />
-        </div>
-        {featured.length > 1 && (
-          <div className="flex shrink-0 gap-1">
-            <Button
-              size="icon"
-              variant="outline"
-              className="h-8 w-8 rounded-full"
-              onClick={() => move(-1)}
-              aria-label="Previous club"
-            >
-              <ChevronLeft size={16} />
-            </Button>
-            <Button
-              size="icon"
-              variant="outline"
-              className="h-8 w-8 rounded-full"
-              onClick={() => move(1)}
-              aria-label="Next club"
-            >
-              <ChevronRight size={16} />
-            </Button>
+      {featured.map(({ club, pick }) => {
+        const href = '/clubs/' + club.slug;
+        return (
+          <div
+            key={club.id}
+            ref={club.slug === 'daily-sports' ? positionFirstPick : undefined}
+            className="flex min-w-0 max-w-[441px] shrink-0 grow-0 basis-[calc(100%-2rem)] snap-center select-none px-1.5 first:ml-auto last:mr-auto sm:px-2.5"
+          >
+            <div className="flex w-full min-w-0 flex-col gap-3 rounded-xl border bg-card p-3 shadow-paper sm:gap-[17px] sm:p-[19px]">
+              <ClubHeroPanel club={club} href={href} />
+              <PredictionRoundListItem round={pick} previewHref={href} />
+            </div>
           </div>
-        )}
-      </div>
-      {isLoading ? (
-        <Skeleton className="h-60 rounded-lg" aria-busy="true" />
-      ) : error ? (
-        <div role="status" className="space-y-3 rounded-lg border bg-muted p-4">
-          <p>We couldn’t load this pick.</p>
-          <Button onClick={refresh} variant="outline" size="sm">
-            Try again
-          </Button>
-        </div>
-      ) : latest ? (
-        <PredictionRoundListItem key={latest.id} round={latest} previewHref={href} />
-      ) : (
-        <Link href={href} className="block text-brand">
-          Visit club
-        </Link>
-      )}
+        );
+      })}
     </section>
   );
 }

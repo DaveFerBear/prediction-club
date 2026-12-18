@@ -1,45 +1,41 @@
-import { prisma } from '@prediction-club/db';
+import { prisma, Prisma, type PredictionRound } from '@prediction-club/db';
 import { LedgerController } from '@/controllers';
+import type { HomeClubItem, HomeDataPayload, HomePick } from '@/hooks/use-home-data';
 import { apiResponse, serverError } from '@/lib/api';
 import { aiModelForClub } from '@/lib/ai-managers';
 import { loadClubPerformance } from '@/lib/club-performance';
+import { effectiveRoundStatus } from '@/lib/round-status';
 
 export const dynamic = 'force-dynamic';
 
-type HomeClub = {
-  id: string;
-  name: string;
-  slug: string;
-  aiModel: string | null;
-  description: string | null;
-  isPublic: boolean;
-  createdByUserId: string | null;
-  allTimeCommittedVolume: string;
-  performance: {
-    days: number;
-    navStart: string;
-    navEnd: string;
-    netFlows: string;
-    simpleReturn: number;
-    hasWindowActivity: boolean;
-    realizedPnl: string;
-    unrealizedPnl: string;
-  } | null;
-  _count: {
-    members: number;
-    predictionRounds: number;
-  };
-};
+type HomeClub = Omit<HomeClubItem, 'latestPick'>;
+type PickRow = Pick<PredictionRound, 'clubId' | 'settledAt' | keyof HomePick>;
 
-type HomePayload = {
-  kpis: {
-    totalAllTimeVolume: string;
-    medianSimpleReturn30d: number | null;
-    publicClubCount: number;
-  };
-  clubs: HomeClub[];
-  generatedAt: string;
-};
+async function latestPublicPicks(clubIds: string[]) {
+  const picks = new Map<string, HomePick>();
+  if (!clubIds.length) return picks;
+
+  // Select one row per featured club in Postgres so old commentary never
+  // needs to be loaded into the web process. Recheck visibility on this read.
+  const rows = await prisma.$queryRaw<PickRow[]>`
+    SELECT DISTINCT ON (p."clubId") p."clubId", p.id, p."marketTitle", p."marketEndAt",
+      p."targetOutcome", p.outcome, p.status, p."createdAt", p."resolvedAt", p."settledAt", p.commentary
+    FROM "PredictionRound" p
+    JOIN "Club" c ON c.id = p."clubId"
+    WHERE c."isPublic" AND c.id IN (${Prisma.join(clubIds)})
+    ORDER BY p."clubId", p."createdAt" DESC, p.id DESC
+  `;
+  for (const { clubId, settledAt, ...pick } of rows) {
+    picks.set(clubId, {
+      ...pick,
+      status: effectiveRoundStatus({ status: pick.status, settledAt }),
+      createdAt: pick.createdAt.toISOString(),
+      marketEndAt: pick.marketEndAt?.toISOString() ?? null,
+      resolvedAt: pick.resolvedAt?.toISOString() ?? null,
+    });
+  }
+  return picks;
+}
 
 function median(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -118,14 +114,15 @@ export async function GET() {
     );
 
     const featuredClubs = [...enrichedClubs].sort(compareClubs).slice(0, 24);
+    const picks = await latestPublicPicks(featuredClubs.map((club) => club.id));
     const now = new Date();
-    const payload: HomePayload = {
+    const payload: HomeDataPayload = {
       kpis: {
         totalAllTimeVolume: totalAllTimeVolume.toString(),
         medianSimpleReturn30d: median(returns),
         publicClubCount: enrichedClubs.length,
       },
-      clubs: featuredClubs,
+      clubs: featuredClubs.map((club) => ({ ...club, latestPick: picks.get(club.id) ?? null })),
       generatedAt: now.toISOString(),
     };
 

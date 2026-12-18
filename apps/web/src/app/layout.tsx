@@ -30,12 +30,12 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="mx-auto max-w-[1152px] px-2 py-3 sm:p-6">
+      <body className="min-h-screen [container-type:inline-size]">
         <Providers>
-          <div className="overflow-clip rounded-xl border bg-background shadow-paper">
-            {children}
+          <div className="mx-auto max-w-[1152px] px-2 py-3 sm:p-6">
+            <div className="page-frame">{children}</div>
+            <SiteFooter />
           </div>
-          <SiteFooter />
         </Providers>
       </body>
     </html>

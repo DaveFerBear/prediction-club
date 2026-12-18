@@ -33,6 +33,40 @@ test('the median includes both negative and positive returns', async () => {
   assert.equal(k.publicClubCount, 3);
 });
 
+test('home previews only the latest public pick and reports legacy payouts as settled', async () => {
+  const club = 'preview';
+  for (const id of [club, 'no-picks']) {
+    await db.club.create({ data: { id, slug: id, name: id, isPublic: true } });
+  }
+  const time = new Date('2025-01-02T12:00:00.000Z');
+  await round('latest', 'RESOLVED', { club, time });
+  await round('older', 'SETTLED', { club, time: new Date('2025-01-01T12:00:00.000Z') });
+  await db.predictionRound.update({
+    where: { id: 'latest' },
+    data: {
+      marketTitle: 'Will it snow?',
+      commentary: 'A cold front is moving in.',
+      outcome: 'Yes',
+      resolvedAt: time,
+      settledAt: time,
+    },
+  });
+  const { data } = await (await home.GET()).json();
+  assert.doesNotMatch(JSON.stringify(data), /private-round|private-fixture/);
+  assert.equal(data.clubs.find((c) => c.id === 'no-picks').latestPick, null);
+  assert.deepEqual(data.clubs.find((c) => c.id === club).latestPick, {
+    id: 'latest',
+    marketTitle: 'Will it snow?',
+    marketEndAt: null,
+    commentary: 'A cold front is moving in.',
+    targetOutcome: 'Yes',
+    outcome: 'Yes',
+    status: 'SETTLED',
+    createdAt: time.toISOString(),
+    resolvedAt: time.toISOString(),
+  });
+});
+
 for (const [name, rows, expected] of [
   ['zero payout closes the loss', [['COMMIT', -1, 'A', 'SETTLED']], 0],
   [
