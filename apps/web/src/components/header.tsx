@@ -8,7 +8,6 @@ import { Button } from '@prediction-club/ui';
 import { ProfileDropdownMenu } from './menus/profile-dropdown-menu';
 import { Logo } from './logo';
 import { useApi, useUserBalance } from '@/hooks';
-import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
 import { signInHref } from '@/lib/sign-in';
 
 function SignInLink({ pathname }: { pathname: string }) {
@@ -90,15 +89,6 @@ export function Header() {
           )}
         </nav>
       </div>
-      {!newOrdersEnabled && (
-        <div
-          id="orders-paused"
-          role="status"
-          className="border-t bg-peach-soft/50 py-2 text-xs text-peach"
-        >
-          <div className="container">{ordersPausedMessage}</div>
-        </div>
-      )}
     </header>
   );
 }
