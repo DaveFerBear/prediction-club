@@ -13,7 +13,14 @@ import {
   Line,
   YAxis,
 } from 'recharts';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@prediction-club/ui';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@prediction-club/ui';
 import { TrendingUp } from 'lucide-react';
 import { formatUsdAmount } from '@prediction-club/shared';
 import type { ExposurePoint } from '@/lib/exposure';
@@ -57,8 +64,8 @@ function axisCurrency(value: number) {
 
 const colors = {
   // Calmer, high-contrast pair
-  market: '#2563eb', // blue-600
-  wallet: '#22c55e', // green-500
+  market: 'hsl(var(--brand))',
+  wallet: 'hsl(var(--success))',
 };
 
 export function ChartExposure({
@@ -81,7 +88,7 @@ export function ChartExposure({
   const rootClass = seamless
     ? 'border-0 bg-transparent shadow-none'
     : compact
-      ? 'border-border/70 bg-white/90 shadow-sm'
+      ? 'border-border bg-background'
       : undefined;
 
   const contentClass = seamless || compact ? 'p-0' : undefined;
@@ -102,7 +109,7 @@ export function ChartExposure({
             'flex flex-wrap items-center justify-between gap-2',
           ].join(' ')}
         >
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[color:var(--club-text-secondary)]">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
             <div className="inline-flex items-center gap-2">
               <span
                 className="inline-block"
@@ -131,28 +138,20 @@ export function ChartExposure({
           {windowControl ? (
             <div>{windowControl}</div>
           ) : windowBadgeLabel ? (
-            <div className="inline-flex items-center rounded-md border border-border/70 bg-background/90 px-2.5 py-1 text-xs text-[color:var(--club-text-secondary)]">
+            <div className="inline-flex items-center rounded-md border border-border/70 bg-background/90 px-2.5 py-1 text-xs text-muted-foreground">
               {windowBadgeLabel}
             </div>
           ) : null}
         </div>
         <div
-          className={[
-            'relative',
-            isHero ? 'h-44 md:h-48' : compact ? 'h-56 md:h-64' : 'h-72',
-          ].join(' ')}
+          className={['relative', isHero ? 'h-44 md:h-48' : compact ? 'h-56 md:h-64' : 'h-72'].join(
+            ' '
+          )}
         >
           <ResponsiveContainer width="100%" height="100%">
             {renderPriceHistoryStyle ? (
-              <LineChart
-                data={data}
-                margin={{ left: 4, right: 8, top: 8, bottom: 4 }}
-              >
-                <CartesianGrid
-                  vertical={false}
-                  stroke="hsl(var(--border))"
-                  strokeDasharray="3 3"
-                />
+              <LineChart data={data} margin={{ left: 4, right: 8, top: 8, bottom: 4 }}>
+                <CartesianGrid vertical={false} stroke="hsl(var(--border))" strokeDasharray="3 3" />
                 <XAxis
                   dataKey="timestamp"
                   type="number"
@@ -210,7 +209,9 @@ export function ChartExposure({
             ) : (
               <AreaChart
                 data={data}
-                margin={isHero ? { left: 8, right: 8, top: 6, bottom: 4 } : { left: 8, right: 8, top: 10 }}
+                margin={
+                  isHero ? { left: 8, right: 8, top: 6, bottom: 4 } : { left: 8, right: 8, top: 10 }
+                }
               >
                 <defs>
                   <linearGradient id={`${chartId}-market`} x1="0" y1="0" x2="0" y2="1">

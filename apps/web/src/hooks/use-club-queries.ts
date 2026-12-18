@@ -142,7 +142,11 @@ export interface UpdateClubInput {
 }
 
 const clubKey = (slug?: string) => (slug ? `/api/clubs/${slug}` : null);
-const predictionRoundsKey = (slug?: string) => (slug ? `/api/clubs/${slug}/predictions` : null);
+function predictionRoundsKey(slug?: string, pageSize?: number) {
+  if (!slug) return null;
+  const url = `/api/clubs/${slug}/predictions`;
+  return pageSize ? `${url}?pageSize=${pageSize}` : url;
+}
 const applicationsKey = (slug?: string, status = 'PENDING') =>
   slug ? `/api/clubs/${slug}/applications?status=${status}` : null;
 
@@ -156,6 +160,7 @@ function useClubList(url: string) {
   return {
     clubs: query.data?.data?.items ?? [],
     total: query.data?.data?.total ?? 0,
+    hasMore: query.data?.data?.hasMore ?? false,
     isLoading: query.isLoading,
     error: query.error,
     refresh: () => void query.mutate().catch(() => undefined),
@@ -166,8 +171,8 @@ export function useClubs() {
   return useClubList('/api/clubs');
 }
 
-export function usePublicClubs() {
-  return useClubList('/api/clubs/public');
+export function usePublicClubs(page = 1) {
+  return useClubList(page === 1 ? '/api/clubs/public' : `/api/clubs/public?page=${page}`);
 }
 
 export function useClub(slug?: string) {
@@ -196,10 +201,10 @@ export function useClub(slug?: string) {
   };
 }
 
-export function usePredictionRounds(slug?: string) {
+export function usePredictionRounds(slug?: string, pageSize?: number) {
   const { fetch } = useApi();
   const query = useSWR<ApiResponse<PredictionRoundsPayload>, Error>(
-    predictionRoundsKey(slug),
+    predictionRoundsKey(slug, pageSize),
     (url: string) => fetch<ApiResponse<PredictionRoundsPayload>>(url),
     { shouldRetryOnError: (e) => !(e instanceof ApiError && e.status === 404) }
   );

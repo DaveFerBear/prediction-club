@@ -70,9 +70,9 @@ export function getMarketOutcomes(market: MarketItem): Array<{ outcome: string; 
 }
 
 export function getMarketStatus(market: MarketItem) {
-  if (market.closed) return { label: 'Closed', variant: 'secondary' as const };
+  if (market.closed) return { label: 'Closed', variant: 'outline' as const };
   if (market.active === false) return { label: 'Inactive', variant: 'outline' as const };
-  return { label: 'Open', variant: 'default' as const };
+  return { label: 'Open', variant: 'secondary' as const };
 }
 
 export function getMarketIdentifier(market: MarketItem | null) {

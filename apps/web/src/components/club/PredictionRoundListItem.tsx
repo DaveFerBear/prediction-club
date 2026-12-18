@@ -1,13 +1,20 @@
 'use client';
 
+import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { formatUsdAmount } from '@prediction-club/shared';
-import { Badge, Card, CardContent } from '@prediction-club/ui';
-import { ChevronDown } from 'lucide-react';
+import { Badge, Skeleton } from '@prediction-club/ui';
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, X } from 'lucide-react';
 import type { PredictionRound } from '@/hooks';
 import { usePolymarketMarketData } from '@/hooks';
+import { predictionCopy } from '@/lib/prediction-copy';
 import { predictionLabel } from '@/lib/prediction-labels';
-import { PredictionPriceChart } from './PredictionPriceChart';
+
+const PredictionPriceChart = dynamic(
+  () => import('./PredictionPriceChart').then((module) => module.PredictionPriceChart),
+  { loading: () => <Skeleton aria-busy="true" className="h-48 rounded-lg" /> }
+);
 
 type PredictionRoundListItemProps = {
   round: PredictionRound;
@@ -32,7 +39,7 @@ function computeReturnPercent(
   return null;
 }
 
-function ReturnBadge({ round }: { round: PredictionRound }) {
+function PredictionReturn({ round }: { round: PredictionRound }) {
   const shouldFetchLive = round.status === 'COMMITTED' && round.orderPrice != null;
   const { data: marketData } = usePolymarketMarketData(
     shouldFetchLive ? round.targetTokenId : undefined
@@ -50,15 +57,15 @@ function ReturnBadge({ round }: { round: PredictionRound }) {
 
   const isPositive = returnPct >= 0;
   return (
-    <Badge variant={isPositive ? 'success' : 'destructive'} className="tabular-nums">
-      {isPositive ? '+' : ''}
+    <span className={isPositive ? 'text-success' : 'text-destructive'}>
+      {round.status === 'COMMITTED' ? 'Estimated return' : 'Return'} {isPositive ? '+' : ''}
       {returnPct.toFixed(1)}%
-    </Badge>
+    </span>
   );
 }
 
 function renderCommentary(markdown: string): ReactNode[] {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const lines = markdown.split('\n');
   const nodes: ReactNode[] = [];
   let paragraph: string[] = [];
   let listItems: string[] = [];
@@ -102,10 +109,7 @@ function renderCommentary(markdown: string): ReactNode[] {
       flushParagraph();
       flushList();
       nodes.push(
-        <h4
-          key={`h-${nodes.length}`}
-          className="mb-1 text-sm font-semibold text-[color:var(--club-text-primary)]"
-        >
+        <h4 key={`h-${nodes.length}`} className="mb-1 text-sm font-semibold text-foreground">
           {line.slice(4)}
         </h4>
       );
@@ -127,84 +131,154 @@ function renderCommentary(markdown: string): ReactNode[] {
   return nodes;
 }
 
-export function PredictionRoundListItem(props: PredictionRoundListItemProps) {
-  const { round } = props;
-  const label = predictionLabel(round);
-  const [chartExpanded, setChartExpanded] = useState(false);
-  const hasOrderPrice = round.orderPrice != null;
+function commentaryParts(commentary: string | null) {
+  const text = commentary?.trim().replace(/\r\n/g, '\n') ?? '';
+  // Keep user-authored notes intact. Only split the standard run-agent footer.
+  const agent = /^### Agent Commentary\n\n([\s\S]+?)\n\n(- Query: .+\n- Model: .+)$/.exec(text);
+  return { reasoning: agent?.[1] ?? text, metadata: agent?.[2] };
+}
+
+function ResultBadge({
+  label,
+  settled,
+}: {
+  label: ReturnType<typeof predictionLabel>;
+  settled: boolean;
+}) {
+  const won = label.variant === 'success';
+  const lost = label.variant === 'destructive';
+  const status = settled && won ? 'Correct' : settled && lost ? 'Incorrect' : label.text;
 
   return (
-    <Card className="overflow-hidden border-[color:var(--club-border-soft)] bg-white shadow-sm">
-      <CardContent className="p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <h3 className="break-words text-base font-semibold text-[color:var(--club-text-primary)] md:text-lg">
-              <a
-                href={`https://polymarket.com/market/${round.marketSlug}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:underline"
-              >
-                {round.marketTitle || 'Untitled Market'}
-              </a>
-            </h3>
-            <div className="mt-1 text-xs text-muted-foreground">
-              Created {new Date(round.createdAt).toLocaleDateString()}
-            </div>
-            {label.detail && (
-              <div className="mt-1 text-xs text-muted-foreground">{label.detail}</div>
-            )}
-          </div>
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
-            <Badge variant={label.variant}>{label.text}</Badge>
-            <ReturnBadge round={round} />
-          </div>
-        </div>
+    <Badge
+      variant={won ? 'success' : lost ? 'warning' : 'secondary'}
+      className="gap-1 leading-[18px]"
+    >
+      {won && <Check aria-hidden size={13} strokeWidth={2.5} />}
+      {lost && <X aria-hidden size={13} strokeWidth={2.5} />}
+      {status}
+    </Badge>
+  );
+}
 
-        <div className="mt-4 grid gap-2 text-sm md:grid-cols-3">
-          <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
-            <div className="text-xs text-muted-foreground">Total stake</div>
-            <div className="break-words font-medium">${formatUsdAmount(round.stakeTotal)}</div>
-          </div>
-          <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
-            <div className="text-xs text-muted-foreground">Participants</div>
-            <div className="break-words font-medium">{round._count.members}</div>
-          </div>
-          <div className="rounded-lg border border-[color:var(--club-border-soft)] px-3 py-2">
-            <div className="text-xs text-muted-foreground">Club pick</div>
-            <div className="break-words font-medium">{round.targetOutcome}</div>
-          </div>
+function MarketDetails({
+  round,
+  metadata,
+  detail,
+  explanation,
+}: PredictionRoundListItemProps & {
+  metadata?: string;
+  detail?: string;
+  explanation: string | null;
+}) {
+  const [chartExpanded, setChartExpanded] = useState(false);
+  return (
+    <details className="disclosure">
+      <summary>{round.outcome ? 'How the result was decided' : 'Prediction details'}</summary>
+      <div className="space-y-3 pb-3 text-[13px] text-muted-foreground">
+        <div>
+          {explanation ? (
+            <p>{explanation}</p>
+          ) : round.outcome ? (
+            <p>
+              Polymarket reported <strong className="text-foreground">{round.outcome}</strong>. The
+              club picked {round.targetOutcome}.
+            </p>
+          ) : null}
+          {detail && <p>{detail}</p>}
+          <a
+            href={`https://polymarket.com/market/${round.marketSlug}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex max-w-full items-start gap-1 font-medium text-brand hover:underline"
+          >
+            <span className="min-w-0">{round.marketTitle || 'View market on Polymarket'}</span>
+            <ArrowUpRight aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
+          </a>
         </div>
-        {round.commentary ? (
-          <div className="mt-3 rounded-lg border border-[color:var(--club-border-soft)] bg-muted/20 px-3 py-2 text-sm text-[color:var(--club-text-secondary)]">
-            {renderCommentary(round.commentary)}
-          </div>
-        ) : null}
+        <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+          <span>Total stake ${formatUsdAmount(round.stakeTotal)}</span>
+          <span>
+            {round._count.members} {round._count.members === 1 ? 'participant' : 'participants'}
+          </span>
+          <PredictionReturn round={round} />
+        </div>
+        {metadata && renderCommentary(metadata)}
+        {round.orderPrice != null && (
+          <button
+            type="button"
+            aria-expanded={chartExpanded}
+            onClick={() => setChartExpanded((prev) => !prev)}
+            className="inline-flex items-center gap-1 py-1 font-semibold text-foreground hover:text-brand"
+          >
+            Price history
+            <ChevronDown
+              aria-hidden
+              className={`h-3.5 w-3.5 transition-transform ${chartExpanded ? 'rotate-180' : ''}`}
+            />
+          </button>
+        )}
+        {chartExpanded && round.orderPrice != null && (
+          <PredictionPriceChart
+            tokenId={round.targetTokenId}
+            orderPrice={Number(round.orderPrice)}
+          />
+        )}
+      </div>
+    </details>
+  );
+}
 
-        {hasOrderPrice ? (
-          <div className="mt-3">
-            <button
-              type="button"
-              aria-expanded={chartExpanded}
-              onClick={() => setChartExpanded((prev) => !prev)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-[color:var(--club-text-primary)] transition-colors"
-            >
-              Price history
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform duration-200 ${chartExpanded ? 'rotate-180' : ''}`}
-              />
-            </button>
-            {chartExpanded ? (
-              <div className="mt-2">
-                <PredictionPriceChart
-                  tokenId={round.targetTokenId}
-                  orderPrice={Number(round.orderPrice)}
-                />
-              </div>
-            ) : null}
+export function PredictionRoundListItem({
+  round,
+  previewHref,
+}: PredictionRoundListItemProps & { previewHref?: string }) {
+  const { question, answer, explanation } = predictionCopy(round);
+  const label = predictionLabel(round);
+  const { reasoning, metadata } = commentaryParts(round.commentary);
+  return (
+    <article className="rounded-lg border bg-muted px-4 pb-1 pt-[15px] [overflow-wrap:anywhere] max-[410px]:px-[13px] max-[410px]:pb-0.5 max-[410px]:pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-muted-foreground">
+        <span>
+          Club pick ·{' '}
+          <time dateTime={round.createdAt}>
+            {new Date(round.createdAt).toLocaleDateString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              year: 'numeric',
+            })}
+          </time>
+        </span>
+        <ResultBadge label={label} settled={round.status === 'SETTLED'} />
+      </div>
+      <h3 className="mb-[9px] mt-[13px] text-xl leading-tight max-[410px]:text-lg max-[410px]:leading-tight">
+        {question}
+      </h3>
+      <div className="mb-[13px] max-w-prose">
+        <p className="text-[15px] font-[650] text-brand">{answer}</p>
+        {reasoning && (
+          <div
+            className={`mt-[5px] leading-normal text-muted-foreground ${previewHref ? 'line-clamp-4' : ''}`}
+          >
+            {renderCommentary(reasoning)}
           </div>
-        ) : null}
-      </CardContent>
-    </Card>
+        )}
+      </div>
+      {previewHref ? (
+        <Link
+          href={previewHref}
+          className="flex min-h-11 items-center justify-between border-t text-[13px] font-semibold hover:text-brand"
+        >
+          See the full pick <ArrowRight aria-hidden size={16} />
+        </Link>
+      ) : (
+        <MarketDetails
+          round={round}
+          metadata={metadata}
+          detail={label.detail}
+          explanation={explanation}
+        />
+      )}
+    </article>
   );
 }

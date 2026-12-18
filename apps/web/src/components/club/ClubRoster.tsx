@@ -11,8 +11,8 @@ export function ClubRoster({
 }) {
   return (
     <section>
-      <h2 className="mb-4 text-2xl font-semibold text-[color:var(--club-text-primary)]">Members</h2>
-      <Card className="border-[color:var(--club-border-soft)] bg-white shadow-sm">
+      <h2 className="mb-4 text-lg text-foreground">Members</h2>
+      <Card>
         <CardContent className="py-4">
           {!members.length ? (
             <p className="text-sm text-muted-foreground">No members yet</p>
@@ -20,7 +20,7 @@ export function ClubRoster({
             <ul className="space-y-4">
               {members.map(({ user, role }) => (
                 <li key={user.id} className="flex items-center gap-3">
-                  <UserAvatar seed={user.displayName} />
+                  <UserAvatar name={user.displayName} />
                   <span className="min-w-0 flex-1 break-words text-sm font-medium">
                     {user.displayName}
                     {user.id === viewer ? ' (you)' : ''}

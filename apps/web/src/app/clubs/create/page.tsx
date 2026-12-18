@@ -2,15 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
-} from '@prediction-club/ui';
+import { Button, Input } from '@prediction-club/ui';
 import { Header } from '@/components/header';
 import { useApi, useCreateClub } from '@/hooks';
 
@@ -77,100 +69,98 @@ export default function CreateClubPage() {
   const createError = createClubError ? createClubError.message : null;
 
   return (
-    <div className="min-h-screen bg-background">
+    <>
       <Header />
-
-      <main className="container py-8">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold">Create a Club</h1>
-          <p className="text-muted-foreground">
+      <main className="container max-w-xl space-y-5 py-5 sm:py-7">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold sm:text-3xl">Create a club</h1>
+          <p className="text-sm text-muted-foreground">
             Set up a new prediction club powered by Polymarket.
           </p>
         </div>
 
-        <Card className="max-w-2xl">
-          <CardHeader>
-            <CardTitle>Club Details</CardTitle>
-            <CardDescription>Tell us about your club to get started.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleSubmit} className="space-y-6">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Club Name *</label>
-                <Input
-                  value={formData.name}
-                  onChange={(e) => handleNameChange(e.target.value)}
-                  placeholder="e.g., Signal Room"
-                  required
-                />
-              </div>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-4 rounded-lg border bg-muted p-4 sm:p-5">
+            <div className="space-y-1.5">
+              <label htmlFor="club-name" className="text-sm font-semibold">
+                Club name *
+              </label>
+              <Input
+                id="club-name"
+                value={formData.name}
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="e.g., Signal Room"
+                required
+              />
+            </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Slug</label>
-                <Input
-                  value={formData.slug}
-                  onChange={(e) => {
-                    setSlugTouched(true);
-                    setFormData({ ...formData, slug: e.target.value });
-                  }}
-                  placeholder="signal-room"
-                />
-                <p className="text-xs text-muted-foreground">Your club URL: /clubs/{slugPreview}</p>
-              </div>
+            <div className="space-y-1.5">
+              <label htmlFor="club-slug" className="text-sm font-semibold">
+                Club link
+              </label>
+              <Input
+                id="club-slug"
+                aria-describedby="club-link-preview"
+                value={formData.slug}
+                onChange={(e) => {
+                  setSlugTouched(true);
+                  setFormData({ ...formData, slug: e.target.value });
+                }}
+                placeholder="signal-room"
+              />
+              <p id="club-link-preview" className="break-words text-[13px] text-muted-foreground">
+                /clubs/{slugPreview}
+              </p>
+            </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Description (optional)</label>
-                <Input
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  placeholder="What's your club about?"
-                />
-              </div>
+            <div className="space-y-1.5">
+              <label htmlFor="club-description" className="text-sm font-semibold">
+                Description <span className="font-normal text-muted-foreground">(optional)</span>
+              </label>
+              <Input
+                id="club-description"
+                value={formData.description}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                placeholder="What's your club about?"
+              />
+            </div>
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  id="isPublic"
-                  checked={formData.isPublic}
-                  onChange={(e) => setFormData({ ...formData, isPublic: e.target.checked })}
-                  className="h-4 w-4 rounded border-gray-300"
-                />
-                <label htmlFor="isPublic" className="text-sm">
-                  Make this club public (visible to everyone)
-                </label>
-              </div>
+            <div className="flex items-start gap-2 border-t pt-4">
+              <input
+                type="checkbox"
+                id="isPublic"
+                checked={formData.isPublic}
+                onChange={(e) => setFormData({ ...formData, isPublic: e.target.checked })}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
+              />
+              <label htmlFor="isPublic" className="text-sm">
+                Make this club public (visible to everyone)
+              </label>
+            </div>
+          </div>
 
-              {(error || createError) && (
-                <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-                  {error || createError}
-                </div>
-              )}
+          {(error || createError) && (
+            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              {error || createError}
+            </div>
+          )}
 
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="flex-1"
-                  onClick={() => router.back()}
-                >
-                  Back
-                </Button>
-                <Button
-                  type="submit"
-                  className="flex-1"
-                  disabled={!formData.name.trim() || isCreating}
-                >
-                  {isCreating ? 'Creating...' : 'Create Club'}
-                </Button>
-              </div>
+          <div className="flex items-center gap-3">
+            <Button type="button" variant="outline" className="px-4" onClick={() => router.back()}>
+              Back
+            </Button>
+            <Button type="submit" className="flex-1" disabled={!formData.name.trim() || isCreating}>
+              {isCreating ? 'Creating…' : 'Create club'}
+            </Button>
+          </div>
 
-              {!isAuthenticated && (
-                <p className="text-xs text-muted-foreground text-center">Sign in to create a club.</p>
-              )}
-            </form>
-          </CardContent>
-        </Card>
+          {!isAuthenticated && (
+            <p className="text-center text-[13px] text-muted-foreground">
+              Sign in to create a club.
+            </p>
+          )}
+        </form>
       </main>
-    </div>
+    </>
   );
 }

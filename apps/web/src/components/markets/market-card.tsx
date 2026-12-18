@@ -1,8 +1,17 @@
 'use client';
 
 import Link from 'next/link';
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '@prediction-club/ui';
-import { cn } from '@prediction-club/ui';
+import { ArrowUpRight } from 'lucide-react';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  cn,
+} from '@prediction-club/ui';
 import type { MarketItem } from '@/hooks/use-market-search';
 import {
   formatCompactNumber,
@@ -64,9 +73,10 @@ export function MarketCard({
           : undefined
       }
       className={cn(
-        'border-border/70 transition',
-        isInteractive ? 'cursor-pointer hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md hover:shadow-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2' : '',
-        selected ? 'border-primary shadow-md shadow-primary/10' : '',
+        'min-w-0 break-words transition-colors',
+        isInteractive &&
+          'cursor-pointer hover:border-brand/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+        selected && 'border-brand/50 bg-muted',
         className
       )}
     >
@@ -74,12 +84,18 @@ export function MarketCard({
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
             {image ? (
-              <img src={image} alt="" className="h-10 w-10 rounded-md border object-cover" />
+              <img
+                src={image}
+                alt=""
+                className="h-10 w-10 shrink-0 rounded-md border object-cover"
+              />
             ) : null}
             <div className="min-w-0">
-              <CardTitle className="line-clamp-2 text-base leading-tight">{title}</CardTitle>
+              <CardTitle className="line-clamp-2 text-lg leading-tight">{title}</CardTitle>
               {description ? (
-                <CardDescription className="mt-1 line-clamp-2 text-xs">{description}</CardDescription>
+                <CardDescription className="mt-1 line-clamp-2 text-xs">
+                  {description}
+                </CardDescription>
               ) : null}
             </div>
           </div>
@@ -87,23 +103,20 @@ export function MarketCard({
         </div>
       </CardHeader>
       <CardContent className="space-y-3 pt-0">
-        <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-          <div className="rounded-md border bg-muted/20 px-2 py-1.5">
-            <div className="uppercase tracking-wide">Volume</div>
-            <div className="font-medium text-foreground">{formatCompactNumber(market.volume)}</div>
-          </div>
-          <div className="rounded-md border bg-muted/20 px-2 py-1.5">
-            <div className="uppercase tracking-wide">Liquidity</div>
-            <div className="font-medium text-foreground">{formatCompactNumber(market.liquidity)}</div>
-          </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
+          <span>Volume {formatCompactNumber(market.volume)}</span>
+          <span>Liquidity {formatCompactNumber(market.liquidity)}</span>
         </div>
 
         {outcomes.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {outcomes.map((item) => (
-              <Badge key={item.outcome} variant="outline" className="font-normal">
-                {item.outcome}: {formatOutcomePrice(item.price)}
-              </Badge>
+              <span
+                key={item.outcome}
+                className="max-w-full rounded-md bg-brand-soft px-2 py-1 text-[13px] font-semibold text-brand"
+              >
+                {item.outcome} {formatOutcomePrice(item.price)}
+              </span>
             ))}
           </div>
         ) : null}
@@ -131,9 +144,10 @@ export function MarketCard({
               target="_blank"
               rel="noreferrer"
               onClick={(event) => event.stopPropagation()}
-              className="text-xs text-muted-foreground underline decoration-transparent hover:decoration-current"
+              title={formatMarketUrl(marketUrl)}
+              className="inline-flex items-center gap-1 text-[13px] font-semibold text-brand hover:underline"
             >
-              {formatMarketUrl(marketUrl)}
+              View market <ArrowUpRight aria-hidden size={14} />
             </a>
           ) : null}
         </div>

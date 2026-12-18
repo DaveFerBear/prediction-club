@@ -2,11 +2,17 @@ import Link from 'next/link';
 import { Button, Skeleton } from '@prediction-club/ui';
 import type { ClubSetup } from '@/hooks/use-club-setup-status';
 import { ClubDepositPopover } from '@/components/club-deposit-popover';
+import { automaticTradingNotice } from '@/lib/club-setup';
 import { ClubActionPanel } from './ClubActionPanel';
 
-type Props = { slug: string; isAdmin: boolean; setup: ClubSetup };
+type Props = {
+  slug: string;
+  aiModel: string | null | undefined;
+  isAdmin: boolean;
+  setup: ClubSetup;
+};
 
-export function ClubMemberActions({ slug, isAdmin, setup }: Props) {
+export function ClubMemberActions({ slug, aiModel, isAdmin, setup }: Props) {
   const { status, wallet, redemption } = setup;
   if (status === 'loading') return <Skeleton aria-busy="true" className="h-32 rounded-xl" />;
 
@@ -86,7 +92,7 @@ export function ClubMemberActions({ slug, isAdmin, setup }: Props) {
     return (
       <ClubActionPanel
         title={status === 'retry' ? 'Retry wallet setup' : 'Enable automatic trading'}
-        description="When the club makes a prediction, it uses money from your club wallet automatically."
+        description={automaticTradingNotice(aiModel)}
         primaryAction={
           <Button
             className="w-full"
@@ -113,10 +119,11 @@ export function ClubMemberActions({ slug, isAdmin, setup }: Props) {
     return (
       <ClubActionPanel
         title="Fund your club wallet"
-        description="Each prediction uses at least 1 pUSD per member. The club uses this balance automatically when it makes a pick."
+        description={`Each prediction uses at least 1 pUSD per member. ${automaticTradingNotice(aiModel)}`}
         primaryAction={
           <ClubDepositPopover
             slug={slug}
+            aiModel={aiModel}
             walletAddress={wallet?.walletAddress ?? null}
             canDeposit
             triggerLabel="Add money"

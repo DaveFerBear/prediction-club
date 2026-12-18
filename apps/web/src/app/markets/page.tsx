@@ -4,7 +4,6 @@ import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability'
 import Link from 'next/link';
 import { useState } from 'react';
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -41,61 +40,45 @@ export default function MarketsPage() {
     markets.find((item) => getMarketIdentifier(item) === selectedMarketId) ?? markets[0] ?? null;
 
   return (
-    <div className="min-h-screen bg-background">
+    <>
       <Header />
 
-      <main className="container space-y-6 py-8">
-        <section className="rounded-2xl border bg-gradient-to-br from-card via-card to-muted/40 p-6 md:p-8">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-            <div className="space-y-3">
-              <Badge variant="outline" className="text-xs font-medium">
-                Market Discovery
-              </Badge>
-              <h1 className="text-4xl font-semibold tracking-tight md:text-5xl">
-                Find the right market
-              </h1>
-              <p className="max-w-2xl text-base text-muted-foreground md:text-lg">
-                Explore live Polymarket markets, inspect outcomes, and route directly into a club
-                prediction flow.
-              </p>
-            </div>
-            <Card className="w-full border-border/70 lg:max-w-md">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-lg">Search markets</CardTitle>
-                <CardDescription>
-                  Use keyword search or browse current open markets.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <form
-                  className="flex flex-col gap-2 sm:flex-row"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    submitSearch();
-                  }}
-                >
-                  <Input
-                    value={query}
-                    placeholder="bitcoin, election, fed..."
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                  <Button type="submit">Search</Button>
-                  <Button type="button" variant="outline" onClick={clearSearch}>
-                    Reset
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
-          </div>
-        </section>
+      <main className="container space-y-5 py-5 sm:py-7">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold sm:text-3xl">Explore markets</h1>
+          <p className="text-muted-foreground">
+            Find a question on Polymarket and pick a club to make a prediction.
+          </p>
+        </div>
+        <form
+          className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_auto_auto]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitSearch();
+          }}
+        >
+          <Input
+            aria-label="Search markets"
+            className="col-span-2 sm:col-span-1"
+            value={query}
+            placeholder="Search markets"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Button type="submit">Search</Button>
+          <Button type="button" variant="outline" onClick={clearSearch}>
+            Reset
+          </Button>
+        </form>
 
-        <section className="grid gap-6 md:grid-cols-[minmax(0,1.3fr)_minmax(320px,1fr)]">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">
+        <section className="grid gap-5 md:grid-cols-[minmax(0,1.3fr)_minmax(300px,1fr)]">
+          <div className="min-w-0 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="min-w-0 break-words text-xl font-bold">
                 {submittedQuery ? `Search results for “${submittedQuery}”` : 'Open markets'}
               </h2>
-              <Badge variant="outline">{markets.length} markets</Badge>
+              <span className="shrink-0 text-[13px] text-muted-foreground">
+                {markets.length} {markets.length === 1 ? 'market' : 'markets'}
+              </span>
             </div>
 
             {isLoading ? (
@@ -133,13 +116,13 @@ export default function MarketsPage() {
             )}
           </div>
 
-          <div className="space-y-4 md:sticky md:top-20 md:max-h-[calc(100vh-6rem)] md:self-start md:overflow-y-auto md:pr-1">
+          <div className="min-w-0 space-y-4 md:sticky md:top-5 md:max-h-[calc(100vh-2.5rem)] md:self-start md:overflow-y-auto md:pr-1">
             {isLoading ? (
               <MarketDetailsSkeleton />
             ) : (
               <MarketDetailsPanel
                 market={selectedMarket}
-                emptyLabel="Select any market on the left to inspect pricing and outcomes."
+                emptyLabel="Select a market to see prices and outcomes."
               />
             )}
 
@@ -174,21 +157,30 @@ export default function MarketsPage() {
                     {clubs.slice(0, 6).map((club) => (
                       <div
                         key={club.id}
-                        className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2 border-t pt-2"
                       >
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">{club.name}</p>
                           <p className="truncate text-xs text-muted-foreground">{club.slug}</p>
                         </div>
                         {newOrdersEnabled ? (
-                          <Button asChild size="sm">
+                          <Button
+                            asChild
+                            size="sm"
+                            className="max-w-full whitespace-normal py-2 text-left [overflow-wrap:anywhere]"
+                          >
                             <Link href={buildPredictHref(club.slug, selectedMarket)}>
                               Use in {club.name}
                             </Link>
                           </Button>
                         ) : (
-                          <span title={ordersPausedMessage}>
-                            <Button disabled size="sm" aria-describedby="orders-paused">
+                          <span title={ordersPausedMessage} className="max-w-full">
+                            <Button
+                              disabled
+                              size="sm"
+                              className="max-w-full whitespace-normal py-2 text-left [overflow-wrap:anywhere]"
+                              aria-describedby="orders-paused"
+                            >
                               Use in {club.name}
                             </Button>
                           </span>
@@ -202,6 +194,6 @@ export default function MarketsPage() {
           </div>
         </section>
       </main>
-    </div>
+    </>
   );
 }

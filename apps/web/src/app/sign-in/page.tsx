@@ -2,7 +2,7 @@
 
 import Script from 'next/script';
 import Link from 'next/link';
-import { Button, Card, CardContent, CardHeader, CardTitle, Skeleton } from '@prediction-club/ui';
+import { Button, Skeleton } from '@prediction-club/ui';
 import { Header } from '@/components/header';
 import { useAppSession } from '@/hooks';
 import { useGoogleSignIn } from '@/hooks/use-google-sign-in';
@@ -21,7 +21,7 @@ function GoogleButton({ next }: { next: string }) {
         <Skeleton
           aria-label="Loading sign-in"
           aria-busy="true"
-          className="h-10 w-full rounded-full"
+          className="h-10 w-full max-w-[260px] rounded-full"
         />
       )}
       <div
@@ -46,28 +46,24 @@ export default function SignInPage({
   const next = signInReturnPath(searchParams.next);
   const { authenticated, isLoading } = useAppSession();
   return (
-    <div className="min-h-screen bg-background">
+    <>
       <Header />
-      <main className="container flex justify-center py-16">
-        <Card className="w-full max-w-sm text-center">
-          <CardHeader>
-            <CardTitle>
-              {authenticated ? 'You’re signed in' : 'Sign in to Prediction Club'}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col items-center gap-3">
-            {isLoading ? (
-              <Skeleton aria-busy="true" className="h-10 w-full rounded-full" />
-            ) : authenticated ? (
-              <Button asChild>
-                <Link href={next}>Continue</Link>
-              </Button>
-            ) : (
-              <GoogleButton key={next} next={next} />
-            )}
-          </CardContent>
-        </Card>
+      <main className="container max-w-md py-8 text-center sm:py-12">
+        <h1 className="mb-5 text-2xl font-bold sm:text-3xl">
+          {authenticated ? 'You’re signed in' : 'Sign in to Prediction Club'}
+        </h1>
+        <div className="flex flex-col items-center gap-3">
+          {isLoading ? (
+            <Skeleton aria-busy="true" className="h-10 w-full max-w-[260px] rounded-full" />
+          ) : authenticated ? (
+            <Button asChild className="w-full max-w-[260px]">
+              <Link href={next}>Continue</Link>
+            </Button>
+          ) : (
+            <GoogleButton key={next} next={next} />
+          )}
+        </div>
       </main>
-    </div>
+    </>
   );
 }

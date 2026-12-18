@@ -195,7 +195,7 @@ function OutcomeDetails({ outcome, tokenId }: { outcome: string; tokenId?: strin
       </div>
       <div className="mt-3 grid gap-3 md:grid-cols-2">
         <div>
-          <div className="text-xs uppercase text-muted-foreground">Bids (top 5)</div>
+          <div className="text-xs font-semibold text-muted-foreground">Bids (top 5)</div>
           <div className="mt-2 space-y-1">
             {bids.length === 0 ? (
               <div className="text-xs text-muted-foreground">No bids.</div>
@@ -210,7 +210,7 @@ function OutcomeDetails({ outcome, tokenId }: { outcome: string; tokenId?: strin
           </div>
         </div>
         <div>
-          <div className="text-xs uppercase text-muted-foreground">Asks (top 5)</div>
+          <div className="text-xs font-semibold text-muted-foreground">Asks (top 5)</div>
           <div className="mt-2 space-y-1">
             {asks.length === 0 ? (
               <div className="text-xs text-muted-foreground">No asks.</div>
@@ -529,23 +529,21 @@ export function ClubPredictionForm({
           event.preventDefault();
           submit();
         }}
-        className="mt-6 space-y-4"
+        className="space-y-4"
       >
         {state.tag === 'error' && state.message && (
           <p className="text-sm text-destructive">{state.message}</p>
         )}
         {prefillLookupKey ? (
-          <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-sm">
+          <div className="break-words rounded-md border bg-background px-3 py-2 text-sm">
             {prefillLoading ? (
               <div className="space-y-2">
-                <Skeleton className="h-3 w-44" />
-                <Skeleton className="h-4 w-72" />
+                <Skeleton className="h-3 w-1/2" />
+                <Skeleton className="h-4 w-3/4" />
               </div>
             ) : (
               <>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                  Prefilled market
-                </p>
+                <p className="text-xs text-muted-foreground">Prefilled market</p>
                 <p className="font-medium">
                   {state.selectedMarket
                     ? getMarketTitle(state.selectedMarket)
@@ -564,10 +562,10 @@ export function ClubPredictionForm({
           onValueChange={handleAccordionChange}
         >
           <AccordionItem value="event">
-            <AccordionTrigger className="justify-start gap-3">
-              <div className="flex flex-1 items-center">
+            <AccordionTrigger className="min-h-11 min-w-0 justify-start gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-3 text-left font-semibold">
                 <span>Select event</span>
-                <span className="ml-auto text-right text-xs text-muted-foreground">
+                <span className="ml-auto min-w-0 break-words text-right text-xs font-normal text-muted-foreground">
                   {state.selectedEvent ? getEventTitle(state.selectedEvent) : 'Pick an event'}
                 </span>
               </div>
@@ -600,14 +598,14 @@ export function ClubPredictionForm({
                 {prefillError && <p className="text-sm text-muted-foreground">{prefillError}</p>}
 
                 {searching && (
-                  <div className="space-y-2 rounded-lg border border-border/50 bg-muted/20 p-2">
+                  <div className="space-y-2 rounded-lg border bg-background p-2">
                     <Skeleton className="h-20 w-full" />
                     <Skeleton className="h-20 w-full" />
                   </div>
                 )}
 
                 {!searching && eventResults.length > 0 && (
-                  <div className="max-h-96 overflow-y-auto rounded-lg border border-border/50 bg-muted/20 p-2">
+                  <div className="max-h-96 overflow-y-auto rounded-lg border bg-background p-2">
                     <div className="space-y-2">
                       {eventResults.map((eventItem) => {
                         const key = getMarketKey(eventItem);
@@ -618,10 +616,8 @@ export function ClubPredictionForm({
                           <button
                             key={key}
                             type="button"
-                            className={`w-full rounded-md border bg-background p-4 text-left shadow-sm transition hover:bg-muted/40 ${
-                              isSelected
-                                ? 'border-primary ring-1 ring-primary/30'
-                                : 'border-border/70'
+                            className={`w-full rounded-md border bg-background p-3 text-left transition-colors hover:bg-muted ${
+                              isSelected ? 'border-brand ring-1 ring-brand/30' : 'border-border'
                             }`}
                             onClick={() => handleSelectEvent(eventItem)}
                           >
@@ -673,12 +669,12 @@ export function ClubPredictionForm({
           </AccordionItem>
           <AccordionItem value="market">
             <AccordionTrigger
-              className={`justify-start gap-3 ${!canPickMarket ? 'opacity-50 cursor-not-allowed' : ''}`}
+              className={`min-h-11 min-w-0 justify-start gap-3 ${!canPickMarket ? 'opacity-50 cursor-not-allowed' : ''}`}
               disabled={!canPickMarket}
             >
-              <div className="flex flex-1 items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3 text-left font-semibold">
                 <span>Pick market</span>
-                <span className="ml-auto text-right text-xs text-muted-foreground">
+                <span className="ml-auto min-w-0 break-words text-right text-xs font-normal text-muted-foreground">
                   {state.selectedMarket ? getMarketTitle(state.selectedMarket) : 'Choose a market'}
                 </span>
               </div>
@@ -731,12 +727,12 @@ export function ClubPredictionForm({
           </AccordionItem>
           <AccordionItem value="winner">
             <AccordionTrigger
-              className={`justify-start gap-3 ${!canPickWinner ? 'opacity-50 cursor-not-allowed' : ''}`}
+              className={`min-h-11 min-w-0 justify-start gap-3 ${!canPickWinner ? 'opacity-50 cursor-not-allowed' : ''}`}
               disabled={!canPickWinner}
             >
-              <div className="flex flex-1 items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3 text-left font-semibold">
                 <span>Pick winner</span>
-                <span className="ml-auto text-right text-xs text-muted-foreground">
+                <span className="ml-auto min-w-0 break-words text-right text-xs font-normal text-muted-foreground">
                   {state.selectedOutcome ?? 'Choose an outcome'}
                 </span>
               </div>
@@ -768,11 +764,11 @@ export function ClubPredictionForm({
                             dispatch({ type: 'selectOutcome', outcome });
                             setAccordionValue('bet');
                           }}
-                          className="gap-2"
+                          className="max-w-full gap-2 whitespace-normal [overflow-wrap:anywhere]"
                         >
                           <span>{outcome}</span>
                           {displayPrice && (
-                            <span className="text-xs text-muted-foreground">
+                            <span className="text-xs opacity-80">
                               {formatOutcomePrice(String(displayPrice))}
                             </span>
                           )}
@@ -780,7 +776,7 @@ export function ClubPredictionForm({
                       );
                     })}
                   </div>
-                  <div className="rounded-lg border border-border/50 bg-muted/20 p-2">
+                  <div className="rounded-lg border bg-background p-2">
                     <div className="grid gap-3">
                       {outcomeDetails.map((detail) => (
                         <OutcomeDetails
@@ -797,12 +793,12 @@ export function ClubPredictionForm({
           </AccordionItem>
           <AccordionItem value="bet">
             <AccordionTrigger
-              className={`justify-start gap-3 ${!canPickBet ? 'opacity-50 cursor-not-allowed' : ''}`}
+              className={`min-h-11 min-w-0 justify-start gap-3 ${!canPickBet ? 'opacity-50 cursor-not-allowed' : ''}`}
               disabled={!canPickBet}
             >
-              <div className="flex flex-1 items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3 text-left font-semibold">
                 <span>Amount per member</span>
-                <span className="ml-auto text-right text-xs text-muted-foreground">
+                <span className="ml-auto min-w-0 break-words text-right text-xs font-normal text-muted-foreground">
                   {state.betAmount.trim() ? `${state.betAmount} pUSD` : 'Enter amount'}
                 </span>
               </div>
@@ -877,7 +873,7 @@ export function ClubPredictionForm({
                       value={commentary}
                       onChange={(event) => setCommentary(event.target.value)}
                       placeholder="Why this market and outcome?"
-                      className="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      className="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
                     <p id="prediction-visibility" className="text-xs text-muted-foreground">
                       {club.isPublic
@@ -896,7 +892,7 @@ export function ClubPredictionForm({
                   ) : isAdmin && !isWalletLoading && state.betAmount.trim() && budget.error ? (
                     <p className="text-sm text-muted-foreground">{stakeErrors[budget.error]}</p>
                   ) : null}
-                  <Button type="submit" disabled={!canSubmit}>
+                  <Button type="submit" className="w-full" disabled={!canSubmit}>
                     {state.tag === 'submitting' ? 'Placing…' : 'Place prediction'}
                   </Button>
                 </div>

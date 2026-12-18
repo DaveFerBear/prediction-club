@@ -4,11 +4,10 @@ import { newOrdersEnabled } from '@/lib/order-availability';
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Button, Card, CardContent, CardHeader, CardTitle, Skeleton } from '@prediction-club/ui';
+import { Button, Skeleton } from '@prediction-club/ui';
 import { Header } from '@/components/header';
 import { ClubPredictionForm } from '@/components/club-prediction-form';
 import { useApi, useClub } from '@/hooks';
-import { getMarketTitle } from '@/components/markets/market-utils';
 
 export default function ClubPredictPage({ params }: { params: { slug: string } }) {
   const searchParams = useSearchParams();
@@ -25,116 +24,80 @@ export default function ClubPredictPage({ params }: { params: { slug: string } }
     [searchParams]
   );
 
-  const hasPrefill = Boolean(prefill.marketSlug || prefill.marketId);
-
   if (!newOrdersEnabled) {
     return (
-      <div className="min-h-screen bg-background">
+      <>
         <Header />
-        <main className="container py-8">
-          <Card>
-            <CardHeader>
-              <CardTitle>New prediction</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <Button disabled aria-describedby="orders-paused">
-                Make prediction
-              </Button>
-              <Button asChild variant="outline">
-                <Link href={`/clubs/${params.slug}`}>Back to club</Link>
-              </Button>
-            </CardContent>
-          </Card>
+        <main className="container max-w-2xl space-y-5 py-5 sm:py-7">
+          <h1 className="text-2xl font-bold sm:text-3xl">New prediction</h1>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Button disabled aria-describedby="orders-paused">
+              Make prediction
+            </Button>
+            <Button asChild variant="outline">
+              <Link href={`/clubs/${params.slug}`}>Back to club</Link>
+            </Button>
+          </div>
         </main>
-      </div>
+      </>
     );
   }
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-background">
+      <>
         <Header />
-        <main className="container space-y-6 py-8">
-          <Card className="border-border/70">
-            <CardHeader>
-              <Skeleton className="h-6 w-56" />
-              <Skeleton className="h-4 w-80" />
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <Skeleton className="h-16 w-full" />
-              <Skeleton className="h-16 w-full" />
-              <Skeleton className="h-16 w-full" />
-            </CardContent>
-          </Card>
+        <main aria-busy="true" className="container max-w-3xl space-y-4 py-5 sm:py-7">
+          <Skeleton className="h-7 w-3/5" />
+          <Skeleton className="h-4 w-4/5" />
+          <Skeleton className="h-64 rounded-lg" />
         </main>
-      </div>
+      </>
     );
   }
 
   if (error || !club) {
     return (
-      <div className="min-h-screen bg-background">
+      <>
         <Header />
-        <main className="container py-8">
-          <Card>
-            <CardContent className="py-8 text-center">
-              <p className="text-muted-foreground">{error?.message || 'Club not found'}</p>
-              <Link href="/clubs" className="mt-4 inline-block">
-                <Button variant="outline">Explore clubs</Button>
-              </Link>
-            </CardContent>
-          </Card>
+        <main className="container space-y-4 py-5 text-center sm:py-7">
+          <p className="text-muted-foreground">{error?.message || 'Club not found'}</p>
+          <Button asChild variant="outline">
+            <Link href="/clubs">Explore clubs</Link>
+          </Button>
         </main>
-      </div>
+      </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background">
+    <>
       <Header />
 
-      <main className="container space-y-6 py-8">
-        <section className="rounded-2xl border bg-gradient-to-br from-card via-card to-muted/35 p-6">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <div>
-              <h1 className="text-3xl font-bold tracking-tight">New prediction</h1>
-              <p className="mt-1 text-muted-foreground">
-                Pick a market, choose the winner, and set the amount each member puts in.
-              </p>
-            </div>
-            <Link href={`/clubs/${club.slug}`}>
-              <Button variant="outline">Back to club</Button>
-            </Link>
+      <main className="container max-w-3xl space-y-5 py-5 sm:py-7">
+        <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="min-w-0 space-y-1">
+            <p className="break-words text-[13px] font-semibold text-brand">{club.name}</p>
+            <h1 className="text-2xl font-bold sm:text-3xl">New prediction</h1>
+            <p className="text-muted-foreground">
+              Pick a market, choose the winner, and set the amount each member puts in.
+            </p>
           </div>
-          {hasPrefill ? (
-            <div className="mt-4 rounded-md border bg-background/80 px-3 py-2 text-sm">
-              <span className="text-muted-foreground">Starting from market:</span>{' '}
-              <span className="font-medium">
-                {prefill.title ||
-                  (prefill.marketSlug
-                    ? getMarketTitle({ slug: prefill.marketSlug })
-                    : 'Selected market')}
-              </span>
-            </div>
-          ) : null}
-        </section>
+          <Button asChild variant="outline" size="sm">
+            <Link href={`/clubs/${club.slug}`}>Back to club</Link>
+          </Button>
+        </div>
 
-        <Card className="border-border/70">
-          <CardHeader>
-            <CardTitle className="text-xl">Your pick</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {club && (
-              <ClubPredictionForm
-                club={club}
-                clubSlug={params.slug}
-                viewerId={user?.id ?? null}
-                prefillMarket={prefill}
-              />
-            )}
-          </CardContent>
-        </Card>
+        <section className="space-y-3 rounded-lg border bg-muted p-4 sm:p-5">
+          <h2 className="text-xl font-bold">Your pick</h2>
+          <ClubPredictionForm
+            club={club}
+            clubSlug={params.slug}
+            viewerId={user?.id ?? null}
+            prefillMarket={prefill}
+          />
+        </section>
       </main>
-    </div>
+    </>
   );
 }

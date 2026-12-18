@@ -1,10 +1,7 @@
 import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
 import './globals.css';
 import { Providers } from '@/components/providers';
 import { SiteFooter } from '@/components/site-footer';
-
-const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://0x1.club'),
@@ -33,9 +30,11 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className={inter.className}>
+      <body className="mx-auto max-w-[1152px] px-2 py-3 sm:p-6">
         <Providers>
-          {children}
+          <div className="overflow-clip rounded-xl border bg-background shadow-paper">
+            {children}
+          </div>
           <SiteFooter />
         </Providers>
       </body>

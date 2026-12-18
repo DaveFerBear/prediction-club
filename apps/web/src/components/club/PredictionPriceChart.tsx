@@ -82,7 +82,7 @@ export function PredictionPriceChart({ tokenId, orderPrice }: Props) {
           <Line
             dataKey="p"
             type="monotone"
-            stroke="#2563eb"
+            stroke="hsl(var(--brand))"
             strokeWidth={2}
             dot={false}
             activeDot={{ r: 3 }}
@@ -90,12 +90,12 @@ export function PredictionPriceChart({ tokenId, orderPrice }: Props) {
           {orderPrice != null ? (
             <ReferenceLine
               y={orderPrice}
-              stroke="#d97706"
+              stroke="hsl(var(--peach))"
               strokeDasharray="6 3"
               label={{
                 value: `Entry ${formatCents(orderPrice)}`,
                 position: 'insideTopRight',
-                fill: '#d97706',
+                fill: 'hsl(var(--peach))',
                 fontSize: 11,
               }}
             />

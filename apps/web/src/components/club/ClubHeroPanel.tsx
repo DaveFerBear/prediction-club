@@ -1,56 +1,34 @@
-'use client';
-
-import type { ReactNode } from 'react';
-import { Badge } from '@prediction-club/ui';
-import { AiBadge } from '@/components/ai-badge';
+import Link from 'next/link';
+import { ClubIcon, clubDisplayName } from '@/components/club-icon';
+import type { ClubListItem } from '@/hooks';
 
 type ClubHeroPanelProps = {
-  clubName: string;
-  description: string;
-  isPublic: boolean;
-  aiModel: string | null;
+  club: Pick<ClubListItem, 'name' | 'isPublic'>;
   membershipLabel?: string | null;
-  descriptionContent?: ReactNode;
-  actionPanel: ReactNode;
+  href?: string;
 };
 
-export function ClubHeroPanel(props: ClubHeroPanelProps) {
-  const {
-    clubName,
-    description,
-    isPublic,
-    aiModel,
-    membershipLabel,
-    descriptionContent,
-    actionPanel,
-  } = props;
-
+export function ClubHeroPanel({ club, membershipLabel, href }: ClubHeroPanelProps) {
+  const title = clubDisplayName(club.name);
+  const heading = 'break-words text-[22px] font-bold leading-[1.18] tracking-tight';
   return (
-    <section
-      className="mb-8 rounded-2xl border p-6 md:p-8"
-      style={{
-        background: 'var(--club-bg-accent)',
-        borderColor: 'var(--club-border-strong)',
-      }}
-    >
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px] lg:items-start">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-4xl font-bold leading-tight tracking-tight text-[color:var(--club-text-primary)] md:text-5xl">
-              {clubName}
-            </h1>
-            <Badge variant="secondary">{isPublic ? 'Public' : 'Private'}</Badge>
-            {aiModel ? <AiBadge model={aiModel} /> : null}
-            {membershipLabel ? <Badge variant="outline">{membershipLabel}</Badge> : null}
-          </div>
-          <p className="mt-3 max-w-3xl text-sm leading-6 text-[color:var(--club-text-secondary)] md:text-base">
-            {description}
-          </p>
-          {descriptionContent ? <div className="mt-5 max-w-4xl">{descriptionContent}</div> : null}
+    <div className="flex min-w-0 items-center gap-3">
+      <ClubIcon name={club.name} />
+      <div className="min-w-0">
+        {href ? (
+          <h2 className={heading}>
+            <Link className="hover:text-brand" href={href}>
+              {title}
+            </Link>
+          </h2>
+        ) : (
+          <h1 className={heading}>{title}</h1>
+        )}
+        <div className="mt-[3px] text-[13px] text-muted-foreground">
+          {club.isPublic ? 'Public club' : 'Private club'}
+          {membershipLabel && <span> · {membershipLabel}</span>}
         </div>
-
-        {actionPanel}
       </div>
-    </section>
+    </div>
   );
 }

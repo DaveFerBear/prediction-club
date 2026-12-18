@@ -1,24 +1,19 @@
-function hashString(input: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
+import { UserRound } from 'lucide-react';
 
-export function UserAvatar({ seed, className = 'h-8 w-8' }: { seed: string; className?: string }) {
-  const hash = hashString(seed.trim().toLowerCase());
-  const hueA = hash % 360;
-  const hueB = (hash >>> 9) % 360;
-  const angle = (hash >>> 18) % 360;
+export function UserAvatar({ name }: { name?: string }) {
+  const initials = name
+    ?.trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0])
+    .join('')
+    .toUpperCase();
   return (
-    <div
-      aria-hidden="true"
-      className={`${className} shrink-0 rounded-full border border-border`}
-      style={{
-        backgroundImage: `linear-gradient(${angle}deg, hsl(${hueA} 78% 56%), hsl(${hueB} 72% 48%))`,
-      }}
-    />
+    <span
+      aria-hidden
+      className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-brand-soft text-xs font-semibold text-brand"
+    >
+      {initials || <UserRound size={18} />}
+    </span>
   );
 }

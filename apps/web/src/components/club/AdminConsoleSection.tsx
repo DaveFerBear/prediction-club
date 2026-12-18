@@ -37,24 +37,16 @@ export function AdminConsoleSection(props: AdminConsoleSectionProps) {
   } = props;
 
   return (
-    <section
-      className="mt-10 rounded-2xl border p-5"
-      style={{
-        background: '#f8fafc',
-        borderColor: 'var(--club-border-strong)',
-      }}
-    >
+    <section className="rounded-xl border bg-muted p-4 sm:p-5">
       <div className="mb-4">
-        <h2 className="text-xl font-semibold text-[color:var(--club-text-primary)]">
-          Admin Console
-        </h2>
-        <p className="text-sm text-[color:var(--club-text-secondary)]">
+        <h2 className="text-xl font-semibold text-foreground">Admin Console</h2>
+        <p className="text-sm text-muted-foreground">
           Review member access and update club settings.
         </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="border-[color:var(--club-border-soft)] bg-white shadow-sm">
+        <Card>
           <CardHeader>
             <CardTitle>Join requests</CardTitle>
           </CardHeader>
@@ -80,13 +72,10 @@ export function AdminConsoleSection(props: AdminConsoleSectionProps) {
             ) : (
               <div className="space-y-4">
                 {applications.map((app) => (
-                  <div
-                    key={app.id}
-                    className="rounded-lg border border-[color:var(--club-border-soft)] p-4"
-                  >
+                  <div key={app.id} className="rounded-lg border p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="break-all font-medium text-[color:var(--club-text-primary)]">
+                        <p className="break-all font-medium text-foreground">
                           {app.user.email || (
                             <CopyableAddress address={app.user.walletAddress} variant="inline" />
                           )}

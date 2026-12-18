@@ -26,13 +26,13 @@ export function ProfileDropdownMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon" aria-label="Account menu">
-          <UserAvatar seed={user.id} />
+          <UserAvatar />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64 p-2">
         <DropdownMenuItem asChild>
           <Link href="/profile" className="flex items-center gap-2">
-            <UserAvatar seed={user.id} />
+            <UserAvatar />
             <span className="min-w-0">
               <span className="font-medium">Account</span>
               <span className="block truncate text-xs text-muted-foreground">{user.email}</span>

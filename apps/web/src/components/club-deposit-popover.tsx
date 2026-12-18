@@ -5,6 +5,7 @@ import { formatUnits } from 'viem';
 import Link from 'next/link';
 import { Button, Input, Popover, PopoverContent, PopoverTrigger } from '@prediction-club/ui';
 import { useClubWalletDeposit } from '@/hooks/use-club-wallet-deposit';
+import { automaticTradingNotice } from '@/lib/club-setup';
 
 const statusLabel: Record<string, string> = {
   connecting: 'Connecting wallet...',
@@ -16,6 +17,7 @@ const statusLabel: Record<string, string> = {
 
 export function ClubDepositPopover(props: {
   slug: string;
+  aiModel: string | null | undefined;
   walletAddress: string | null;
   canDeposit: boolean;
   triggerLabel?: string;
@@ -25,6 +27,7 @@ export function ClubDepositPopover(props: {
 }) {
   const {
     slug,
+    aiModel,
     walletAddress,
     canDeposit,
     triggerLabel = 'Deposit into club',
@@ -54,7 +57,7 @@ export function ClubDepositPopover(props: {
           {triggerLabel}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 space-y-3">
+      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] space-y-3">
         <div className="text-sm font-medium">Fund your club wallet</div>
         {isBusy ? (
           <p role="status" className="text-sm">
@@ -103,6 +106,7 @@ export function ClubDepositPopover(props: {
           <p className="text-xs text-muted-foreground">Complete wallet setup before depositing.</p>
         ) : (
           <>
+            <p className="text-sm">{automaticTradingNotice(aiModel)}</p>
             <p className="text-xs text-muted-foreground">
               Sign a pUSD transfer on Polygon in your browser wallet. USDC.e cannot fund new orders.
             </p>

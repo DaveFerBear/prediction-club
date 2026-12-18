@@ -70,6 +70,18 @@ export function ClubJoinPanel({
   const description = declined
     ? 'The admin declined your last request. You can apply again with a new message.'
     : 'Once you join and allow trading, the club’s picks use your club balance automatically.';
+  if (!privateLink && !isAuthenticated) {
+    return (
+      <div className="text-center">
+        <Button asChild className="w-full">
+          <Link href={signInHref('/clubs/' + encodeURIComponent(slug))}>Sign in to join</Link>
+        </Button>
+        <p className="mx-auto mt-[9px] max-w-[310px] text-[13px] leading-[1.4] text-muted-foreground">
+          {description}
+        </p>
+      </div>
+    );
+  }
   return (
     <ClubActionPanel
       title={title}
@@ -96,7 +108,7 @@ export function ClubJoinPanel({
         ) : (
           <Button asChild className="w-full">
             <Link href={signInHref('/clubs/' + encodeURIComponent(slug))}>
-              {privateLink ? 'Sign in to request access' : 'Sign in to join'}
+              Sign in to request access
             </Link>
           </Button>
         )

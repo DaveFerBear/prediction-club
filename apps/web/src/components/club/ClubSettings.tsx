@@ -18,7 +18,7 @@ export function ClubSettings({ club }: { club: ClubDetail }) {
     setSaved(result?.success === true);
   }
   return (
-    <Card className="border-[color:var(--club-border-soft)] bg-white shadow-sm">
+    <Card>
       <CardHeader>
         <CardTitle>Club details</CardTitle>
       </CardHeader>
@@ -44,7 +44,7 @@ export function ClubSettings({ club }: { club: ClubDetail }) {
               </p>
             )}
             {saved && (
-              <p role="status" className="text-sm text-emerald-600">
+              <p role="status" className="text-sm text-success">
                 Club updated
               </p>
             )}

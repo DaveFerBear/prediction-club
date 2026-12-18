@@ -11,13 +11,23 @@ const config: Config = {
   theme: {
     container: {
       center: true,
-      padding: '2rem',
+      padding: 'var(--gutter)',
       screens: {
-        '2xl': '1400px',
+        '2xl': '1104px',
       },
     },
     extend: {
+      fontFamily: {
+        sans: ['-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
+      },
+      letterSpacing: { tight: '-0.035em' },
+      boxShadow: {
+        paper: '0 4px 14px #12305c0d',
+      },
       colors: {
+        brand: { DEFAULT: 'hsl(var(--brand))', soft: 'hsl(var(--brand-soft))' },
+        success: { DEFAULT: 'hsl(var(--success))', soft: 'hsl(var(--success-soft))' },
+        peach: { DEFAULT: 'hsl(var(--peach))', soft: 'hsl(var(--peach-soft))' },
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',
@@ -53,9 +63,11 @@ const config: Config = {
         },
       },
       borderRadius: {
-        lg: 'var(--radius)',
-        md: 'calc(var(--radius) - 2px)',
-        sm: 'calc(var(--radius) - 4px)',
+        sm: '6px',
+        md: '10px',
+        lg: '14px',
+        xl: '21px',
+        '2xl': '24px',
       },
       keyframes: {
         'accordion-down': {

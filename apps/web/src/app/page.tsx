@@ -3,213 +3,125 @@
 import Link from 'next/link';
 import { formatUsdAmount } from '@prediction-club/shared';
 import { Button, Skeleton } from '@prediction-club/ui';
-import { AlertTriangle } from 'lucide-react';
+import { clubDisplayName } from '@/components/club-icon';
 import { Header } from '@/components/header';
-import { PolymarketIcon } from '@/components/icons/polymarket-icon';
-import { LockIcon } from '@/components/icons/lock-icon';
-import { ShieldCheckIcon } from '@/components/icons/shield-check-icon';
-import { ClubTicker } from '@/components/home/club-ticker';
+import { FeaturedClubs } from '@/components/home/featured-clubs';
 import { useHomeData } from '@/hooks';
 
 export default function HomePage() {
   const { data, error, isLoading } = useHomeData();
-  const medianReturnLabel =
-    data.kpis.medianSimpleReturn30d === null
-      ? 'No settled activity'
-      : `${data.kpis.medianSimpleReturn30d > 0 ? '+' : ''}${(data.kpis.medianSimpleReturn30d * 100).toFixed(1)}%`;
+  const { medianSimpleReturn30d: median, totalAllTimeVolume, publicClubCount } = data.kpis;
+  const hasPicks = data.clubs.some((club) => club._count.predictionRounds > 0);
 
   return (
-    <div className="bg-background">
-      <main>
-        <section className="relative isolate overflow-hidden bg-[linear-gradient(180deg,#ffffff_0%,#f8fafc_100%)]">
-          <div className="pointer-events-none absolute inset-0 z-0">
-            <div className="absolute -left-24 -top-24 h-80 w-80 rounded-full bg-primary/14 blur-3xl" />
-            <div className="absolute -right-32 top-10 h-96 w-96 rounded-full bg-emerald-400/14 blur-3xl" />
-            <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(15,23,42,0.045)_1px,transparent_1px),linear-gradient(to_bottom,rgba(15,23,42,0.045)_1px,transparent_1px)] bg-[size:56px_56px]" />
-            <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(15,23,42,0.018)_1px,transparent_1px),linear-gradient(to_bottom,rgba(15,23,42,0.018)_1px,transparent_1px)] bg-[size:14px_14px]" />
-          </div>
-
-          <div className="relative z-10">
-            <Header variant="ghost" />
-          </div>
-
-          <div className="container relative z-10 py-16 md:py-24">
-            <div className="mx-auto max-w-5xl">
-              <div className="mx-auto max-w-3xl text-center">
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  <div className="inline-flex items-center rounded-full border border-slate-900/10 bg-white/75 px-2.5 py-[3px] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_1px_rgba(15,23,42,0.05)] backdrop-blur">
-                    <span className="text-[9px] font-medium uppercase tracking-[0.08em] text-slate-500">
-                      Volume
-                    </span>
-                    <span className="mx-1 text-slate-300">/</span>
-                    <span className="text-sm font-semibold tracking-tight tabular-nums text-slate-900">
-                      {isLoading ? (
-                        <Skeleton className="h-4 w-16 bg-slate-200/80" />
-                      ) : (
-                        `$${formatUsdAmount(data.kpis.totalAllTimeVolume)}`
-                      )}
-                    </span>
-                  </div>
-                  <div className="inline-flex items-center rounded-full border border-slate-900/10 bg-white/75 px-2.5 py-[3px] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_1px_rgba(15,23,42,0.05)] backdrop-blur">
-                    <span className="text-[9px] font-medium uppercase tracking-[0.08em] text-slate-500">
-                      Median 30d
-                    </span>
-                    <span className="mx-1 text-slate-300">/</span>
-                    <span className="text-sm font-semibold tracking-tight tabular-nums text-slate-900">
-                      {isLoading ? (
-                        <Skeleton className="h-4 w-20 bg-slate-200/80" />
-                      ) : (
-                        medianReturnLabel
-                      )}
-                    </span>
-                  </div>
-                  <div className="inline-flex items-center rounded-full border border-slate-900/10 bg-white/75 px-2.5 py-[3px] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_1px_rgba(15,23,42,0.05)] backdrop-blur">
-                    <span className="text-[9px] font-medium uppercase tracking-[0.08em] text-slate-500">
-                      Clubs
-                    </span>
-                    <span className="mx-1 text-slate-300">/</span>
-                    <span className="text-sm font-semibold tracking-tight tabular-nums text-slate-900">
-                      {isLoading ? (
-                        <Skeleton className="h-4 w-10 bg-slate-200/80" />
-                      ) : (
-                        data.kpis.publicClubCount.toLocaleString('en-US')
-                      )}
-                    </span>
-                  </div>
-                </div>
-                <h1 className="mt-8 text-4xl font-bold tracking-tight sm:text-6xl md:text-7xl">
-                  Trade Predictions Together
-                </h1>
-                <p className="mx-auto mt-6 max-w-3xl text-xl text-muted-foreground md:max-w-none md:text-[1.35rem] md:whitespace-nowrap">
-                  Create, discover, and join prediction clubs on Polymarket. No wallet required.
-                </p>
-                <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
-                  <Link href="/clubs/create">
-                    <Button size="lg" className="min-w-[140px] shadow-lg shadow-primary/15">
-                      Start a club
-                    </Button>
-                  </Link>
-                  <Link href="/clubs">
-                    <Button variant="outline" size="lg" className="min-w-[140px] bg-background/70">
-                      Explore clubs
-                    </Button>
-                  </Link>
-                </div>
-              </div>
-
-              {error ? (
-                <div className="mx-auto mt-4 flex max-w-2xl items-center justify-center gap-2 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-sm text-amber-900">
-                  <AlertTriangle className="h-4 w-4" />
-                  Live metrics are temporarily unavailable. Core app actions still work.
-                </div>
-              ) : null}
+    <>
+      <Header />
+      <main className="container">
+        <div
+          className={`grid grid-cols-1 items-center gap-7 py-6 sm:gap-10 sm:py-10 lg:px-5 lg:py-12 ${hasPicks || isLoading ? 'lg:grid-cols-[1fr_421px]' : ''}`}
+        >
+          <div className="mx-auto w-full max-w-lg">
+            <h1 className="text-balance text-[36px] leading-[1.08] tracking-[-0.045em] sm:text-5xl lg:text-[54px]">
+              Trade predictions together.
+            </h1>
+            <p className="mt-4 max-w-sm text-pretty text-base leading-normal text-muted-foreground sm:text-lg">
+              See what clubs predict, read their reasoning, and check the results.
+            </p>
+            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+              <Button asChild size="lg">
+                <Link href="/clubs">Explore clubs</Link>
+              </Button>
+              <Button asChild variant="outline" size="lg">
+                <Link href="/clubs/create">Start a club</Link>
+              </Button>
             </div>
+            <p className="mt-[9px] text-center text-[13px] text-muted-foreground sm:text-left">
+              Browse public picks without an account or a wallet.
+            </p>
           </div>
-
-          <div className="relative z-10 mt-2">
-            <ClubTicker clubs={data.clubs} />
-          </div>
-        </section>
-
-        <section className="border-b">
-          <div className="container py-12">
-            <div className="grid gap-4 md:grid-cols-3">
-              <div className="rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm">
-                <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                  Step 1
-                </div>
-                <h3 className="mt-2 text-base font-semibold">Join or Create a Club</h3>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Invite members and set the shared prediction focus.
-                </p>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm">
-                <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                  Step 2
-                </div>
-                <h3 className="mt-2 text-base font-semibold">Predict Together</h3>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Participate on-chain and automatically follow predictions.
-                </p>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm">
-                <div className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                  Step 3
-                </div>
-                <h3 className="mt-2 text-base font-semibold">Compete</h3>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Track net gains and measure your performance against other clubs.
-                </p>
-              </div>
+          {isLoading ? (
+            <Skeleton aria-busy="true" className="h-80 rounded-xl" />
+          ) : hasPicks ? (
+            <div className="mx-auto w-full min-w-0 max-w-[421px]">
+              <FeaturedClubs clubs={data.clubs} />
             </div>
+          ) : null}
+        </div>
+
+        <section className="grid gap-6 border-t py-6 sm:py-8 md:grid-cols-2 md:gap-12 lg:px-5">
+          <div>
+            <h2 className="mb-3 text-xl">How it works</h2>
+            <details className="disclosure">
+              <summary>What does a club do?</summary>
+              <p className="pb-4 leading-normal text-muted-foreground">
+                A club shares its predictions on real events. An admin or an AI can make picks on
+                Polymarket. Open a pick to see what the club expects and how the result is decided.
+              </p>
+            </details>
+            <details className="disclosure">
+              <summary>When is my money involved?</summary>
+              <p className="pb-4 leading-normal text-muted-foreground">
+                Browsing is free. If you join a club, allow trading and fund your club wallet,
+                future picks use that balance automatically. You can lose the money you put into a
+                prediction.
+              </p>
+            </details>
+            <details className="disclosure">
+              <summary>Who holds the money?</summary>
+              <p className="pb-4 leading-normal text-muted-foreground">
+                Each member has a separate wallet for each club. You can check your balance and
+                withdraw available funds on the club page. Prediction Club charges no platform fees.
+              </p>
+            </details>
           </div>
-        </section>
-
-        <section className="border-t bg-muted/40">
-          <div className="container py-24">
-            <div className="grid gap-10 lg:grid-cols-[1fr_1.4fr]">
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-                  Values
-                </div>
-                <h2 className="mt-3 text-3xl font-semibold tracking-tight">
-                  Built for coordinated conviction
-                </h2>
-                <p className="mt-4 text-base text-muted-foreground">
-                  A club needs clear execution and incentives. Prediction Club makes group decisions
-                  easy to act on while keeping funds separate for each member.
-                </p>
-              </div>
-
-              <div className="space-y-4">
-                <div className="rounded-xl border border-border/70 bg-card p-6 shadow-sm">
-                  <div className="flex items-start gap-4">
-                    <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                      <ShieldCheckIcon className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-lg font-semibold">Full Custody & Control</h3>
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        Each member uses their own Safe. Funds stay separate for full control and
-                        clear P&Ls.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-border/70 bg-card p-6 shadow-sm">
-                  <div className="flex items-start gap-4">
-                    <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#2E5CFF]/10 text-[#2E5CFF]">
-                      <PolymarketIcon className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-lg font-semibold">Polymarket-Native</h3>
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        Powered by Polymarket APIs with relayer execution.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-border/70 bg-card p-6 shadow-sm">
-                  <div className="flex items-start gap-4">
-                    <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600">
-                      <LockIcon className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-lg font-semibold">Zero Platform Fees</h3>
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        Safe creation and order execution are designed to feel seamless, with zero
-                        gas and no platform fees.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
+          <div className="min-w-0">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-xl">Public clubs</h2>
+              <Link href="/clubs" className="text-[13px] font-semibold text-brand hover:underline">
+                Explore all
+              </Link>
             </div>
+            {isLoading ? (
+              <Skeleton className="h-36 rounded-lg" />
+            ) : error ? (
+              <p className="text-muted-foreground" role="status">
+                Club activity is temporarily unavailable.
+              </p>
+            ) : (
+              <>
+                <ul className="divide-y border-t">
+                  {data.clubs.slice(0, 3).map((club) => (
+                    <li key={club.id}>
+                      <Link
+                        href={`/clubs/${club.slug}`}
+                        className="flex min-h-11 items-center justify-between gap-3 py-2 hover:text-brand"
+                      >
+                        <span className="truncate font-semibold">{clubDisplayName(club.name)}</span>
+                        <span className="shrink-0 text-[13px] text-muted-foreground">
+                          {club._count.predictionRounds}{' '}
+                          {club._count.predictionRounds === 1 ? 'pick' : 'picks'}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+                <details className="disclosure">
+                  <summary>Activity across {publicClubCount} public clubs</summary>
+                  <div className="space-y-1 pb-3 text-[13px] text-muted-foreground">
+                    <p>Total volume · ${formatUsdAmount(totalAllTimeVolume)}</p>
+                    <p>
+                      Median 30-day return ·{' '}
+                      {median === null
+                        ? 'No activity'
+                        : `${median > 0 ? '+' : ''}${(median * 100).toFixed(1)}%`}
+                    </p>
+                  </div>
+                </details>
+              </>
+            )}
           </div>
         </section>
       </main>
-    </div>
+    </>
   );
 }

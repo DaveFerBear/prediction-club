@@ -14,13 +14,13 @@ import { signInHref } from '@/lib/sign-in';
 function SignInLink({ pathname }: { pathname: string }) {
   const query = useSearchParams().toString();
   return (
-    <Button size="sm" asChild>
+    <Button size="sm" variant="ghost" asChild className="px-2 text-brand">
       <Link href={signInHref(query ? pathname + '?' + query : pathname)}>Sign in</Link>
     </Button>
   );
 }
 
-export function Header({ variant = 'default' }: { variant?: 'default' | 'ghost' }) {
+export function Header() {
   const logoRef = useRef<SVGSVGElement | null>(null);
   const pathname = usePathname();
   const { isAuthenticated } = useApi();
@@ -34,36 +34,33 @@ export function Header({ variant = 'default' }: { variant?: 'default' | 'ghost' 
     logoRef.current?.classList.remove('logo-spin-anim');
   };
 
-  const headerClass =
-    variant === 'ghost' ? 'border-b border-transparent bg-transparent' : 'border-b bg-background';
-
   return (
-    <header className={headerClass}>
-      <div className="container flex h-16 items-center justify-between">
+    <header className="border-b">
+      <div className="container flex min-h-[50px] items-center justify-between gap-2 py-1 sm:min-h-[60px]">
         <Link
           href="/"
           aria-label="Prediction Club"
-          className="group flex items-center gap-2 text-xl font-bold"
+          className="flex shrink-0 items-center gap-2 font-[650] tracking-[-0.03em] sm:text-base"
         >
           <span onMouseEnter={handleLogoEnter} className="inline-flex">
             <Logo
-              size={24}
+              size={18}
               className="logo-spin"
               ref={logoRef}
               onAnimationEnd={handleLogoAnimationEnd}
             />
           </span>
-          <span className="hidden min-[420px]:inline">Prediction Club</span>
+          <span className="hidden min-[320px]:inline">Prediction Club</span>
         </Link>
-        <nav className="flex items-center gap-2">
+        <nav className="flex min-w-0 items-center gap-1 sm:gap-2">
           {isAuthenticated ? (
             <>
               <Link
                 href="/profile"
-                className="flex flex-col rounded-md border border-input px-2 py-1 text-right sm:flex-row sm:items-center sm:gap-2"
+                className="flex min-w-0 flex-col rounded-md bg-muted px-2 py-1 text-right hover:bg-brand-soft sm:flex-row sm:items-center sm:gap-2"
               >
                 <span className="text-xs text-muted-foreground">Balance</span>
-                <span className="text-sm font-semibold tabular-nums">
+                <span className="max-w-full truncate text-sm font-semibold tabular-nums">
                   {isLoading || error ? '—' : '$' + formatUsdAmount(balance)}
                 </span>
               </Link>
@@ -71,9 +68,11 @@ export function Header({ variant = 'default' }: { variant?: 'default' | 'ghost' 
             </>
           ) : (
             <>
-              {pathname !== '/' && (
-                <Button size="sm" variant="ghost" asChild>
-                  <Link href="/clubs">Explore clubs</Link>
+              {pathname !== '/' && pathname !== '/clubs' && (
+                <Button size="sm" variant="ghost" asChild className="px-1.5 sm:px-3">
+                  <Link href="/clubs" aria-label="Explore clubs">
+                    Explore<span className="hidden sm:inline">&nbsp;clubs</span>
+                  </Link>
                 </Button>
               )}
               {pathname !== '/sign-in' && (
@@ -95,7 +94,7 @@ export function Header({ variant = 'default' }: { variant?: 'default' | 'ghost' 
         <div
           id="orders-paused"
           role="status"
-          className="border-t border-amber-200 bg-amber-50 py-2 text-sm text-amber-900"
+          className="border-t bg-peach-soft/50 py-2 text-xs text-peach"
         >
           <div className="container">{ordersPausedMessage}</div>
         </div>

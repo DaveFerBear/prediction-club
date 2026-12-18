@@ -55,13 +55,21 @@ function Redemption({ setup }: { setup: ClubSetup }) {
   );
 }
 
-export function ClubTreasuryCard({ slug, setup }: { slug: string; setup: ClubSetup }) {
+export function ClubTreasuryCard({
+  slug,
+  aiModel,
+  setup,
+}: {
+  slug: string;
+  aiModel: string | null | undefined;
+  setup: ClubSetup;
+}) {
   const { wallet, status } = setup;
   const balance = status === 'unavailable' ? null : walletPusd(wallet?.pUsdBalance);
   const canWithdraw =
     wallet && !wallet.isDisabled && wallet.provisioningStatus === 'READY' && wallet.walletAddress;
   return (
-    <Card className="border-[color:var(--club-border-soft)] shadow-sm">
+    <Card>
       <CardHeader>
         <CardTitle>Your money in this club</CardTitle>
       </CardHeader>
@@ -85,6 +93,7 @@ export function ClubTreasuryCard({ slug, setup }: { slug: string; setup: ClubSet
               {status === 'ready' && (
                 <ClubDepositPopover
                   slug={slug}
+                  aiModel={aiModel}
                   walletAddress={wallet.walletAddress}
                   canDeposit
                   triggerLabel="Add money"

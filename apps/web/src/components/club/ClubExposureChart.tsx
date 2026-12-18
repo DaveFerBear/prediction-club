@@ -38,11 +38,7 @@ export function ClubExposureChart(props: {
   }
 
   if (exposureSeries.length === 0) {
-    return (
-      <div className="py-8 text-sm text-[color:var(--club-text-secondary)]">
-        No activity yet to chart.
-      </div>
-    );
+    return <div className="py-8 text-sm text-muted-foreground">No activity yet to chart.</div>;
   }
 
   return (
@@ -54,7 +50,7 @@ export function ClubExposureChart(props: {
       seamless
       windowControl={
         <Select value={range} onValueChange={(value) => setRange(value as ClubExposureRange)}>
-          <SelectTrigger className="h-8 min-w-[112px] rounded-md border-border/70 bg-background/95 px-2.5 text-xs font-medium text-[color:var(--club-text-primary)] shadow-sm ring-0">
+          <SelectTrigger className="h-8 min-w-[94px] rounded-md border-border bg-background px-2.5 text-xs font-medium text-foreground shadow-sm ring-0">
             <SelectValue aria-label="Exposure range" />
           </SelectTrigger>
           <SelectContent align="end">

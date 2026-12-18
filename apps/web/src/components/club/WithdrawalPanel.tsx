@@ -82,7 +82,7 @@ function WithdrawalForm({ slug, walletId, close }: Props & { close: () => void }
   return (
     <section
       aria-label="Withdraw from club wallet"
-      className="basis-full min-w-0 space-y-3 rounded-lg border bg-slate-50 p-4 text-sm"
+      className="basis-full min-w-0 space-y-3 rounded-lg border bg-muted p-4 text-sm"
     >
       <div className="flex items-center justify-between">
         <h3 className="font-semibold">Withdraw on Polygon</h3>

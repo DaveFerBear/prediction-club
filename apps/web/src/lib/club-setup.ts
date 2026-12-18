@@ -20,6 +20,12 @@ export function walletPusd(balance: string | null | undefined) {
   return balance && /^\d+$/.test(balance) ? BigInt(balance) : null;
 }
 
+export function automaticTradingNotice(aiModel: string | null | undefined) {
+  return aiModel
+    ? `Picks by club admins or AI (${aiModel}) automatically use money from your club wallet.`
+    : 'The club’s picks automatically use money from your club wallet.';
+}
+
 export function clubSetupStatus(state: WalletState, ordersEnabled: boolean): ClubSetupStatus {
   const { wallet, isLoading, error, isInitializing, initError } = state;
   if (isLoading) return 'loading';

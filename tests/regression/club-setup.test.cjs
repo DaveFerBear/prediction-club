@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { clubSetupStatus } = require('@/lib/club-setup');
 const { predictionLabel } = require('@/lib/prediction-labels');
+const { predictionCopy } = require('@/lib/prediction-copy');
 
 const ready = {
   id: 'wallet',
@@ -73,6 +74,26 @@ test('resolved losses and unknown results never promise a payout', () => {
   assert.equal(label('SETTLED', null), 'Settled');
 });
 
+test('the question only drops a suffix that repeats the club pick', () => {
+  const pick = { marketTitle: 'Will it rain? — No', targetOutcome: 'No', outcome: null };
+  assert.equal(predictionCopy(pick).question, 'Will it rain?');
+  assert.equal(predictionCopy(pick).answer, 'No.');
+  assert.equal(predictionCopy({ ...pick, targetOutcome: 'Yes' }).question, pick.marketTitle);
+});
+
+test('half-point totals explain the club pick separately from the actual result', () => {
+  const pick = { marketTitle: 'A vs. B: O/U 4.5', targetOutcome: 'Under', outcome: 'Over' };
+  const display = predictionCopy(pick);
+  assert.equal(display.question, 'Will A and B score 5 or more combined?');
+  assert.equal(display.answer, 'No. 4 or fewer.');
+  assert.match(display.explanation, /5 or more.*Over 4\.5/);
+  assert.equal(predictionCopy({ ...pick, outcome: null }).explanation, null);
+  assert.equal(predictionCopy({ ...pick, targetOutcome: 'Over' }).answer, 'Yes. 5 or more.');
+  for (const marketTitle of ['A vs. B: O/U 4', 'A vs. B: Corners: O/U 4.5', 'Spread: A (-2.5)']) {
+    assert.equal(predictionCopy({ ...pick, marketTitle }).question, marketTitle);
+  }
+});
+
 // tsx runs these components with the classic JSX runtime in Node.
 const React = require('react');
 global.React = React;
@@ -80,6 +101,79 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { AppSessionContext } = require('@/hooks/use-app-session');
 const { ClubTreasuryCard } = require('@/components/club/ClubTreasuryCard');
 const account = { authenticated: true, user: { id: 'viewer' } };
+
+test('changing AI configuration leaves the same club card and byline unchanged', () => {
+  const { ClubCard } = require('@/components/club-card');
+  const { ClubHeroPanel } = require('@/components/club/ClubHeroPanel');
+  const club = {
+    name: 'Weekend Watch',
+    slug: 'weekend-watch',
+    isPublic: true,
+    activeCommittedVolume: '0',
+    _count: { members: 3, predictionRounds: 5 },
+  };
+  for (const component of [ClubCard, ClubHeroPanel]) {
+    const render = (aiModel) =>
+      renderToStaticMarkup(React.createElement(component, { club: { ...club, aiModel } }));
+    assert.equal(render('GPT-5'), render(null));
+    assert.doesNotMatch(render('GPT-5'), /AI enabled|GPT-5/);
+  }
+});
+
+test('automatic trading consent discloses AI picks when configured and keeps spending terms visible', () => {
+  const { ClubMemberActions } = require('@/components/club/ClubMemberActions');
+  for (const status of ['approval', 'retry']) {
+    const render = (aiModel) =>
+      renderToStaticMarkup(
+        React.createElement(ClubMemberActions, {
+          slug: 'fixture',
+          aiModel,
+          isAdmin: false,
+          setup: { status, wallet: null, redemption: {} },
+        })
+      );
+    assert.match(
+      render('GPT-5'),
+      /admins or AI \(GPT-5\).*automatically.*unlimited permission.*Allow trading/
+    );
+    assert.doesNotMatch(render(null), /\bAI\b|GPT-5/);
+  }
+});
+
+test('pick cards keep reasoning visible, financial details expandable and pending payouts explicit', () => {
+  const { PredictionRoundListItem } = require('@/components/club/PredictionRoundListItem');
+  const render = (status) =>
+    renderToStaticMarkup(
+      React.createElement(
+        AppSessionContext.Provider,
+        { value: account },
+        React.createElement(PredictionRoundListItem, {
+          round: {
+            marketTitle: 'Will it rain?',
+            marketSlug: 'rain',
+            targetOutcome: 'Yes',
+            outcome: 'Yes',
+            commentary:
+              '### Agent Commentary\n\nHeavy clouds.\n\n- Query: weather\n- Model: sample',
+            createdAt: '2026-01-02',
+            status,
+            stakeTotal: '1000000',
+            totalCommit: '1000000',
+            totalPnl: '500000',
+            _count: { members: 1 },
+          },
+        })
+      )
+    );
+  const markup = render('SETTLED');
+  assert.match(
+    markup,
+    /Correct.*Will it rain\?.*Yes\..*Heavy clouds\..*<details.*Total stake \$1\.00.*Model: sample/
+  );
+  assert.doesNotMatch(markup, /Agent Commentary/);
+  assert.match(render('RESOLVED'), /Won · payout pending/);
+});
+
 function treasury(status, wallet = ready, approved = false) {
   return renderToStaticMarkup(
     React.createElement(

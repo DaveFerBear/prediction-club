@@ -2,15 +2,15 @@ export function SiteFooter() {
   const appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? 'v0.1.0';
 
   return (
-    <footer className="border-t py-4">
+    <footer className="py-4">
       <div className="container flex flex-col items-center gap-2 text-xs text-muted-foreground sm:flex-row sm:justify-between">
         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-          <span className="inline-flex items-center rounded-full border border-border/70 bg-background px-3 py-1 text-[13px] font-medium text-muted-foreground">
+          <span className="inline-flex items-center bg-background px-1 py-0.5 font-medium text-muted-foreground">
             {appVersion}
           </span>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
-          <span className="text-center sm:text-right">
+          <span className="bg-background text-center sm:text-right">
             Built on{' '}
             <a
               href="https://polygon.technology/"
