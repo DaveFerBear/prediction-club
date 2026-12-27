@@ -2,7 +2,6 @@ import { prisma, Prisma, type PredictionRound } from '@prediction-club/db';
 import type { HomeClubItem, HomeDataPayload, HomePick } from '@/hooks/use-home-data';
 import { apiResponse, serverError } from '@/lib/api';
 import { aiModelForClub } from '@/lib/ai-managers';
-import { loadClubPerformance } from '@/lib/club-performance';
 import { allTimeCommitVolumeSql } from '@/lib/commit-volume';
 import { computeClubPerformanceFromRounds, PICK_WINDOW_DAYS } from '@/lib/performance';
 import { effectiveRoundStatus } from '@/lib/round-status';
@@ -48,6 +47,7 @@ async function recentPerformance(clubs: ClubSummary[], now: Date) {
     lastEligibleRound && lastEligibleRound.getTime() >= cutoff ? [id] : []
   );
   if (!ids.length) return null;
+  const { loadClubPerformance } = await import('@/lib/club-performance');
   return loadClubPerformance(ids, now);
 }
 
