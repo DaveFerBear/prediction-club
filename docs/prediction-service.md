@@ -46,6 +46,22 @@ docker compose -f apps/predictor/compose.yaml logs -f predictor
 
 The [Compose service](../apps/predictor/compose.yaml) exposes no ports, passes only the listed settings, and limits CPU, memory and log size. Run one replica per state directory. Stop it with `docker compose -f apps/predictor/compose.yaml stop predictor`. Preserve the named volume between deployments. Removing it loses progress and starts a new observation window.
 
+### GCP deployment
+
+Run `bash apps/predictor/deploy.sh` from the repository root with Node 22.12+, Docker Buildx and a signed-in Google Cloud CLI. The script reads the live zone and subnet of `chainworker-qro` in `prediction-club`. It targets only `predictor-qro` and checks its service label, SSH policy and service account before connecting.
+
+On first use this provisions a **billable** Debian 12 e2-small VM with a 20 GB balanced disk, no attached service account and no published container ports. It loads the Linux amd64 image built from committed HEAD via SSH. Provisioning and image installation can finish even if a credential is missing. In that case the command exits with an error and leaves the worker stopped on a new VM or unchanged on an existing VM.
+
+Set `X_BEARER_TOKEN`, `OPENAI_API_KEY`, `PREDICTOR_CLUBS_JSON` and `PREDICTOR_SERVICE_TOKEN` in the environment or gitignored `apps/predictor/.env` with permissions 0600. Use a single line per value. The script targets `https://0x1.club` and checks authentication with an empty JSON object. It expects a validation error before attempting to replace an existing container. This check does not verify the roster. Keep the roster identical on both services.
+
+The worker persists checkpoints in the Docker volume `prediction-club-predictor_state` on the VM boot disk. Preserve the volume across updates. On a fresh volume, the first scan initializes cursors. Inspect the next scan five minutes later for `predictor.source_error`, and look for a `predictor.submission` event with `kind` equal to `logged` once a match qualifies. A healthy heartbeat alone cannot verify upstream access.
+
+```sh
+zone="$(gcloud compute instances list --project=prediction-club --filter='name=predictor-qro' --format='value(zone.basename())')"
+gcloud compute ssh predictor-qro --project=prediction-club --zone="$zone" \
+  --command='sudo docker logs --since 15m prediction-predictor'
+```
+
 ## Processing and recovery
 
 1. **Ingest.** On first startup, record each account's activation time. Every five minutes, fetch complete X timeline pages through 15 seconds before the scan, with a one-minute overlap. Skip reposts and previously seen post IDs. A failed page keeps that account's cursor in place while others progress. A poll with no new posts or pending work makes no model calls.
