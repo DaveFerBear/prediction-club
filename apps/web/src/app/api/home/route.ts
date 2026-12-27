@@ -1,15 +1,41 @@
 import { prisma, Prisma, type PredictionRound } from '@prediction-club/db';
-import { LedgerController } from '@/controllers';
 import type { HomeClubItem, HomeDataPayload, HomePick } from '@/hooks/use-home-data';
 import { apiResponse, serverError } from '@/lib/api';
 import { aiModelForClub } from '@/lib/ai-managers';
 import { loadClubPerformance } from '@/lib/club-performance';
+import { allTimeCommitVolumeSql } from '@/lib/commit-volume';
 import { effectiveRoundStatus } from '@/lib/round-status';
 
 export const dynamic = 'force-dynamic';
 
 type HomeClub = Omit<HomeClubItem, 'latestPick'>;
 type PickRow = Pick<PredictionRound, 'clubId' | 'settledAt' | keyof HomePick>;
+type ClubSummary = Omit<HomeClub, 'aiModel' | 'performance' | '_count'> & {
+  memberCount: number;
+  roundCount: number;
+};
+
+async function publicClubSummaries() {
+  const volumes = allTimeCommitVolumeSql(Prisma.sql`SELECT id FROM public_clubs`);
+  return prisma.$queryRaw<ClubSummary[]>`
+    WITH public_clubs AS (
+      SELECT id, name, slug, description, "isPublic", "createdByUserId", "createdAt"
+      FROM "Club" WHERE "isPublic"
+    ), volumes AS (${volumes})
+    SELECT c.id, c.name, c.slug, c.description, c."isPublic", c."createdByUserId",
+      COALESCE(v.volume, '0') AS "allTimeCommittedVolume",
+      (SELECT count(*)::int FROM "ClubMember" m
+       WHERE m."clubId" = c.id AND m.status = 'ACTIVE') AS "memberCount",
+      rounds."roundCount"
+    FROM public_clubs c
+    LEFT JOIN volumes v ON v."clubId" = c.id
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS "roundCount"
+      FROM "PredictionRound" p WHERE p."clubId" = c.id
+    ) rounds
+    ORDER BY c."createdAt" DESC
+  `;
+}
 
 async function latestPublicPicks(clubIds: string[]) {
   const picks = new Map<string, HomePick>();
@@ -69,24 +95,8 @@ function compareClubs(a: HomeClub, b: HomeClub): number {
  */
 export async function GET() {
   try {
-    const clubs = await prisma.club.findMany({
-      where: { isPublic: true },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        _count: {
-          select: {
-            members: { where: { status: 'ACTIVE' } },
-            predictionRounds: true,
-          },
-        },
-      },
-    });
-
-    const clubIds = clubs.map((club) => club.id);
-    const [volumeByClub, perfByClub] = await Promise.all([
-      LedgerController.getClubsAllTimeCommitVolume({ clubIds }),
-      loadClubPerformance(clubIds),
-    ]);
+    const clubs = await publicClubSummaries();
+    const perfByClub = await loadClubPerformance(clubs.map((club) => club.id));
 
     const enrichedClubs: HomeClub[] = clubs.map((club) => ({
       id: club.id,
@@ -96,11 +106,11 @@ export async function GET() {
       description: club.description,
       isPublic: club.isPublic,
       createdByUserId: club.createdByUserId,
-      allTimeCommittedVolume: volumeByClub.get(club.id) ?? '0',
+      allTimeCommittedVolume: club.allTimeCommittedVolume,
       performance: perfByClub.get(club.id) ?? null,
       _count: {
-        members: club._count.members,
-        predictionRounds: club._count.predictionRounds,
+        members: club.memberCount,
+        predictionRounds: club.roundCount,
       },
     }));
 

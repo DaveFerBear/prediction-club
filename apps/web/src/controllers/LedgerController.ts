@@ -1,8 +1,8 @@
-import { prisma } from '@prediction-club/db';
+import { prisma, Prisma } from '@prediction-club/db';
+import { allTimeCommitVolumeSql } from '@/lib/commit-volume';
 import { activeRoundWhere } from '@/lib/round-status';
 import { erc20Abi, parseEventLogs, type TransactionReceipt } from 'viem';
 import { getPusdTokenAddress } from '@/lib/polymarket';
-import type { Prisma } from '@prediction-club/db';
 
 export class LedgerController {
   static async createEntries(
@@ -108,8 +108,12 @@ export class LedgerController {
     return this.commitVolume(input.clubIds, { is: activeRoundWhere });
   }
 
-  static getClubsAllTimeCommitVolume(input: { clubIds: string[] }) {
-    return this.commitVolume(input.clubIds, { isNot: { status: 'CANCELLED' } });
+  static async getClubsAllTimeCommitVolume(input: { clubIds: string[] }) {
+    if (!input.clubIds.length) return new Map<string, string>();
+    const totals = await prisma.$queryRaw<{ clubId: string; volume: string }[]>(
+      allTimeCommitVolumeSql(Prisma.join(input.clubIds))
+    );
+    return new Map(totals.map(({ clubId, volume }) => [clubId, volume]));
   }
 
   // A partial execution keeps the original commitments and reverses only
