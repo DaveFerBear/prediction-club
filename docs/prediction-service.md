@@ -21,7 +21,8 @@ To run against live sources, provide the settings below through the two services
 | Variable | Where | Value |
 | --- | --- | --- |
 | `PREDICTOR_CLUBS_JSON` | Web and Predictor | The same JSON roster. Use a single line for environment files. |
-| `PREDICTOR_SERVICE_TOKEN` | Web and Predictor | Dedicated secret, 32 to 512 visible ASCII characters without spaces. Use a random value such as 32 random bytes encoded as hex. |
+| `PREDICTOR_SERVICE_TOKEN` | Predictor | Dedicated secret, 32 to 512 visible ASCII characters without spaces. Use 32 random bytes encoded as hex. |
+| `PREDICTOR_SERVICE_TOKEN_SHA256` | Web | SHA-256 of the exact bearer token as a UTF-8 string, encoded as 64 hex characters. Keep the original token out of web configuration. |
 | `PREDICTOR_WEB_ORIGIN` | Predictor | HTTPS origin of web, without a path. HTTP is allowed for loopback development. |
 | `X_BEARER_TOKEN` | Predictor | X API access to user timelines. |
 | `OPENAI_API_KEY` | Predictor | Agents API access to GPT-6.2 Sol and GPT-6.3 Astra. |
@@ -33,6 +34,12 @@ To use the example, export the roster in both environments and supply the secret
 
 ```sh
 export PREDICTOR_CLUBS_JSON="$(node -p "JSON.stringify(require('./apps/predictor/clubs.example.json'))")"
+```
+
+To calculate the verifier from the worker's gitignored environment file, run the following from the repository root. Copy the output to `PREDICTOR_SERVICE_TOKEN_SHA256` on web. Redeploy web after rotating it.
+
+```sh
+node --env-file=apps/predictor/.env -p "require('node:crypto').createHash('sha256').update(process.env.PREDICTOR_SERVICE_TOKEN).digest('hex')"
 ```
 
 For local development with the required variables already exported, run `yarn predictor:start`. The worker reads its process environment. It does not load the web or Chainworker environment files.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import {
   marketSnapshot,
@@ -9,6 +10,7 @@ import {
 import { POST } from '../app/api/internal/predictions/route';
 
 const token = 'test-predictor-credential-'.repeat(2);
+const tokenHash = createHash('sha256').update(token).digest('hex');
 const club = {
   clubSlug: 'example-tech',
   accounts: [{ authorId: '12345678', handle: 'exampleauthor' }],
@@ -48,7 +50,7 @@ const prediction: PredictionSubmission = {
 
 function fixture(t: TestContext) {
   const env = {
-    PREDICTOR_SERVICE_TOKEN: token,
+    PREDICTOR_SERVICE_TOKEN_SHA256: tokenHash,
     PREDICTOR_CLUBS_JSON: JSON.stringify([club]),
     NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED: 'true',
   };
@@ -101,6 +103,7 @@ test('only a configured service credential authorizes the endpoint', async (t) =
   for (const Authorization of [
     '',
     'Basic ' + token,
+    'Bearer ' + tokenHash,
     'Bearer ' + token + 'x',
     'Bearer ' + 'x'.repeat(token.length),
   ]) {
@@ -110,10 +113,12 @@ test('only a configured service credential authorizes the endpoint', async (t) =
       'UNAUTHORIZED'
     );
   }
-  delete process.env.PREDICTOR_SERVICE_TOKEN;
+  delete process.env.PREDICTOR_SERVICE_TOKEN_SHA256;
   await rejects(post(), 503, 'PREDICTOR_UNAVAILABLE');
-  process.env.PREDICTOR_SERVICE_TOKEN = 'short';
-  await rejects(post(prediction, { Authorization: 'Bearer short' }), 503, 'PREDICTOR_UNAVAILABLE');
+  for (const invalid of ['short', 'z'.repeat(64), tokenHash + '00']) {
+    process.env.PREDICTOR_SERVICE_TOKEN_SHA256 = invalid;
+    await rejects(post(), 503, 'PREDICTOR_UNAVAILABLE');
+  }
   assert.equal(reads.mock.callCount(), 0);
   assert.deepEqual(logs, []);
 });

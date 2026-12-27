@@ -2,6 +2,7 @@
 // A live API key, Next server, wallet and database are unnecessary.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { config } = require('../../apps/predictor/src/config.ts');
 const { runtime } = require('../../apps/predictor/src/runtime.ts');
 const { poll, POLL_MS } = require('../../apps/predictor/src/pipeline.ts');
@@ -20,13 +21,16 @@ test('a new X post travels through both agents and the web route, ending at LOGG
     NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED: 'true',
   };
   const settings = config(env);
-  for (const name of [
-    'PREDICTOR_CLUBS_JSON',
-    'PREDICTOR_SERVICE_TOKEN',
-    'NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED',
-  ]) {
+  const web = {
+    PREDICTOR_CLUBS_JSON: env.PREDICTOR_CLUBS_JSON,
+    PREDICTOR_SERVICE_TOKEN_SHA256: createHash('sha256')
+      .update(env.PREDICTOR_SERVICE_TOKEN)
+      .digest('hex'),
+    NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED: env.NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED,
+  };
+  for (const [name, value] of Object.entries(web)) {
     const original = process.env[name];
-    process.env[name] = env[name];
+    process.env[name] = value;
     t.after(() => {
       if (original === undefined) delete process.env[name];
       else process.env[name] = original;

@@ -5,14 +5,13 @@ const MAX_BODY_BYTES = 16 * 1024;
 export function predictorAuth(
   header: string | null
 ): 'authorized' | 'unauthorized' | 'unconfigured' {
-  const token = process.env.PREDICTOR_SERVICE_TOKEN;
-  if (!token || !/^[!-~]{32,512}$/.test(token)) return 'unconfigured';
+  const expected = process.env.PREDICTOR_SERVICE_TOKEN_SHA256;
+  if (!expected || !/^[0-9a-f]{64}$/i.test(expected)) return 'unconfigured';
   const bearer = /^Bearer ([!-~]{32,512})$/i.exec(header ?? '');
   if (!bearer) return 'unauthorized';
 
-  // Compare fixed-length digests even when the caller supplied a different token length.
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  return timingSafeEqual(digest(bearer[1]), digest(token)) ? 'authorized' : 'unauthorized';
+  const actual = createHash('sha256').update(bearer[1]).digest();
+  return timingSafeEqual(actual, Buffer.from(expected, 'hex')) ? 'authorized' : 'unauthorized';
 }
 
 // Do not trust Content-Length alone. A request can be chunked or misreport its size.
