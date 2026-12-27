@@ -2,6 +2,7 @@ import { prisma } from '@prediction-club/db';
 import {
   type ClubPerformance,
   computeClubPerformanceFromRounds,
+  PICK_WINDOW_DAYS,
   type OpenRoundMemberLike,
   type RoundMemberLike,
 } from './performance';
@@ -14,7 +15,7 @@ export async function loadClubPerformance(clubIds: string[], now = new Date()) {
   const result = new Map<string, ClubPerformance>();
   if (!clubIds.length) return result;
 
-  const days = 30;
+  const days = PICK_WINDOW_DAYS;
   const members = await prisma.predictionRoundMember.findMany({
     where: {
       ...participatingMemberWhere,

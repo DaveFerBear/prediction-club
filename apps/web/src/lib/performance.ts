@@ -1,5 +1,7 @@
 import type { LedgerEntryType } from '@prisma/client';
 
+export const PICK_WINDOW_DAYS = 30;
+
 export type LedgerEntryLike = {
   type: LedgerEntryType | string;
   amount: string;
@@ -189,7 +191,7 @@ function getEffectivePrice(
  */
 export function computeClubPerformanceFromRounds(
   members: RoundMemberLike[],
-  days = 30,
+  days = PICK_WINDOW_DAYS,
   now = new Date(),
   openPositions?: {
     members: OpenRoundMemberLike[];

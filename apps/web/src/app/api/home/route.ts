@@ -4,6 +4,7 @@ import { apiResponse, serverError } from '@/lib/api';
 import { aiModelForClub } from '@/lib/ai-managers';
 import { loadClubPerformance } from '@/lib/club-performance';
 import { allTimeCommitVolumeSql } from '@/lib/commit-volume';
+import { computeClubPerformanceFromRounds, PICK_WINDOW_DAYS } from '@/lib/performance';
 import { effectiveRoundStatus } from '@/lib/round-status';
 
 export const dynamic = 'force-dynamic';
@@ -13,6 +14,7 @@ type PickRow = Pick<PredictionRound, 'clubId' | 'settledAt' | keyof HomePick>;
 type ClubSummary = Omit<HomeClub, 'aiModel' | 'performance' | '_count'> & {
   memberCount: number;
   roundCount: number;
+  lastEligibleRound: Date | null;
 };
 
 async function publicClubSummaries() {
@@ -26,15 +28,27 @@ async function publicClubSummaries() {
       COALESCE(v.volume, '0') AS "allTimeCommittedVolume",
       (SELECT count(*)::int FROM "ClubMember" m
        WHERE m."clubId" = c.id AND m.status = 'ACTIVE') AS "memberCount",
-      rounds."roundCount"
+      rounds."roundCount", rounds."lastEligibleRound"
     FROM public_clubs c
     LEFT JOIN volumes v ON v."clubId" = c.id
     CROSS JOIN LATERAL (
-      SELECT count(*)::int AS "roundCount"
+      SELECT count(*)::int AS "roundCount",
+        max(p."createdAt") FILTER (WHERE p.status <> 'CANCELLED') AS "lastEligibleRound"
       FROM "PredictionRound" p WHERE p."clubId" = c.id
     ) rounds
     ORDER BY c."createdAt" DESC
   `;
+}
+
+async function recentPerformance(clubs: ClubSummary[], now: Date) {
+  // The count query already sees every round. Avoid loading positions and
+  // market data for clubs that cannot contribute to the return window.
+  const cutoff = now.getTime() - PICK_WINDOW_DAYS * 86_400_000;
+  const ids = clubs.flatMap(({ id, lastEligibleRound }) =>
+    lastEligibleRound && lastEligibleRound.getTime() >= cutoff ? [id] : []
+  );
+  if (!ids.length) return null;
+  return loadClubPerformance(ids, now);
 }
 
 async function latestPublicPicks(clubIds: string[]) {
@@ -96,7 +110,9 @@ function compareClubs(a: HomeClub, b: HomeClub): number {
 export async function GET() {
   try {
     const clubs = await publicClubSummaries();
-    const perfByClub = await loadClubPerformance(clubs.map((club) => club.id));
+    const now = new Date();
+    const perfByClub = await recentPerformance(clubs, now);
+    const inactive = computeClubPerformanceFromRounds([], PICK_WINDOW_DAYS, now);
 
     const enrichedClubs: HomeClub[] = clubs.map((club) => ({
       id: club.id,
@@ -107,7 +123,7 @@ export async function GET() {
       isPublic: club.isPublic,
       createdByUserId: club.createdByUserId,
       allTimeCommittedVolume: club.allTimeCommittedVolume,
-      performance: perfByClub.get(club.id) ?? null,
+      performance: perfByClub?.get(club.id) ?? inactive,
       _count: {
         members: club.memberCount,
         predictionRounds: club.roundCount,
@@ -125,7 +141,6 @@ export async function GET() {
 
     const featuredClubs = [...enrichedClubs].sort(compareClubs).slice(0, 24);
     const picks = await latestPublicPicks(featuredClubs.map((club) => club.id));
-    const now = new Date();
     const payload: HomeDataPayload = {
       kpis: {
         totalAllTimeVolume: totalAllTimeVolume.toString(),
@@ -133,7 +148,7 @@ export async function GET() {
         publicClubCount: enrichedClubs.length,
       },
       clubs: featuredClubs.map((club) => ({ ...club, latestPick: picks.get(club.id) ?? null })),
-      generatedAt: now.toISOString(),
+      generatedAt: new Date().toISOString(),
     };
 
     return apiResponse(payload);

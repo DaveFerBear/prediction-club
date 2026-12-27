@@ -65,3 +65,28 @@ test('inactive clubs keep exact lifetime volume, counts and the latest pick', as
     assert.deepEqual(club.performance, computeClubPerformanceFromRounds([]));
   }
 });
+
+test('all public clubs contribute to ranking and KPIs before the 24-card limit', async (t) => {
+  const ids = Array.from({ length: 25 }, (_, i) => 'rank-' + String(i).padStart(2, '0'));
+  await publicClubs(t, ids);
+  for (const [i, club] of ids.entries()) {
+    await round('pick-' + club, 'SETTLED', { club, paid: String(i * 1000000) });
+  }
+  const { clubs, kpis } = await readHome();
+  assert.deepEqual(
+    clubs.map((c) => c.id),
+    ids.slice(1).reverse()
+  );
+  assert.equal(kpis.publicClubCount, 25);
+  assert.equal(kpis.totalAllTimeVolume, '25000000');
+  assert.equal(kpis.medianSimpleReturn30d, 11);
+
+  await db.club.update({ where: { id: ids[24] }, data: { isPublic: false } });
+  const updated = await readHome();
+  assert.deepEqual(
+    updated.clubs.map((c) => c.id),
+    ids.slice(0, 24).reverse()
+  );
+  assert.equal(updated.kpis.totalAllTimeVolume, '24000000');
+  assert.doesNotMatch(JSON.stringify(updated), /rank-24/);
+});
