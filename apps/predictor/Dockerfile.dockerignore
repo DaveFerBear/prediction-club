@@ -1,0 +1,17 @@
+# The build context is the monorepo root. Only send Predictor and shared TypeScript.
+**
+!package.json
+!yarn.lock
+!tsconfig.json
+!apps/predictor/package.json
+!apps/predictor/tsconfig.json
+!apps/predictor/src/**/*.ts
+!packages/shared/package.json
+!packages/shared/tsconfig.json
+!packages/shared/src/**/*.ts
+**/*.test.ts
+**/*.spec.ts
+**/__tests__/
+**/tests/
+**/node_modules/
+**/.env*
