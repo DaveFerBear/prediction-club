@@ -1,6 +1,5 @@
-import { http, createConfig, createStorage, cookieStorage } from 'wagmi';
-import { polygon, polygonAmoy } from 'wagmi/chains';
-import { injected } from 'wagmi/connectors';
+import { http, createConfig, createStorage, cookieStorage, injected } from 'wagmi';
+import { polygon, polygonAmoy } from 'viem/chains';
 
 export const config = createConfig({
   chains: [polygon, polygonAmoy],

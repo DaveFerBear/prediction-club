@@ -1,6 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Keep the dev compiler from walking every chain and wallet integration.
+  experimental: {
+    optimizePackageImports:
+      process.env.NODE_ENV === 'development' ? ['viem/chains', 'viem', 'wagmi'] : [],
+  },
   transpilePackages: ['@prediction-club/db', '@prediction-club/shared', '@prediction-club/ui'],
   webpack: (config) => {
     config.module.rules.push({
