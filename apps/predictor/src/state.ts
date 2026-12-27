@@ -16,7 +16,7 @@ export type State = {
   // Keep the completed cursor separate from an in-flight, fully paginated window.
   accounts: Record<string, { activated: number; through: number; pending?: number }>;
   seen: Record<string, number>;
-  calls: Record<string, { outcome: string; marketId: string; ends: number }>;
+  calls: Record<string, { predictionId: string; outcome: string; marketId: string; ends: number }>;
   jobs: Job[];
   outbox: Delivery[];
 };

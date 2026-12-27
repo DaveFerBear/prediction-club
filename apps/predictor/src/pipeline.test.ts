@@ -205,6 +205,22 @@ test('session and exact submission survive restarts without advancing the cursor
   assert.equal(bodies[0], bodies[1]);
 });
 
+test('a rejected submission leaves its condition open for a later valid post', async () => {
+  const { tick, store, deps, submissions } = setup();
+  await tick();
+  const submit = deps.submit;
+  deps.submit = async () => ({ kind: 'skip', reason: 'RULES_CHANGED' });
+  await tick();
+  assert.deepEqual(store.state.calls, {});
+  deps.fetchPosts = async () => [{ ...post, source: { ...post.source, postId: '28' } }];
+  deps.submit = submit;
+  await tick();
+  assert.deepEqual(
+    submissions.map((p) => p.source.postId),
+    ['28']
+  );
+});
+
 test('submits only to the configured web origin and requires a matching LOGGED receipt', async (t) => {
   for (const url of ['http://web.example', 'https://host/path', 'https://pass@host'])
     assert.throws(() => submissionUrl(url));

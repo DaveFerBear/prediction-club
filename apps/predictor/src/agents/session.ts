@@ -28,7 +28,8 @@ export class AgentError extends Error {
 
 class HttpError extends AgentError {
   constructor(readonly status: number) {
-    super('Agents API HTTP ' + status, status >= 500 || [409, 429].includes(status));
+    // Explicit credential and billing failures can be fixed while the post is still timely.
+    super('Agents API HTTP ' + status, status >= 500 || [401, 402, 403, 409, 429].includes(status));
   }
 }
 

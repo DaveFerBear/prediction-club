@@ -172,7 +172,7 @@ function decide(state: State, deps: Dependencies, post: Post, proposal: Proposal
     });
     const id = predictionId(prediction);
     const ends = Date.parse(market.end);
-    if (ends <= deps.now()) {
+    if (Math.min(ends, Date.parse(source.postedAt) + MAX_SOURCE_AGE_MS) <= deps.now()) {
       deps.log('expired', { predictionId: id });
       continue;
     }
@@ -190,7 +190,8 @@ function decide(state: State, deps: Dependencies, post: Post, proposal: Proposal
       deps.log(event, { predictionId: id, prior, outcome });
       continue;
     }
-    for (const key of keys) state.calls[key] = { outcome, marketId: market.id, ends };
+    for (const key of keys)
+      state.calls[key] = { predictionId: id, outcome, marketId: market.id, ends };
     state.outbox.push({ prediction, ends });
     deps.log('proposal', {
       predictionId: id,
@@ -284,8 +285,18 @@ async function deliver({ state, save }: Store, deps: Dependencies) {
         ? { kind: 'skip', reason: expired ? 'expired' : 'disabled' }
         : await deps.submit(prediction);
     deps.log('submission', { predictionId: id, ...result });
-    if (result.kind === 'retry') defer(entry, now);
-    else state.outbox.splice(state.outbox.indexOf(entry), 1);
+    if (result.kind === 'retry') {
+      defer(entry, now);
+    } else {
+      // Keep a pending claim through retries. A rejected submission must not
+      // suppress a later, valid forecast on the same condition.
+      if (result.kind === 'skip') {
+        for (const [key, call] of Object.entries(state.calls)) {
+          if (call.predictionId === id) delete state.calls[key];
+        }
+      }
+      state.outbox.splice(state.outbox.indexOf(entry), 1);
+    }
     save();
   }
 }

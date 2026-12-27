@@ -196,16 +196,18 @@ test('unknown session creation outcome never creates a second billable session',
   assert.equal(requests.length, 1);
 });
 
-test('rate limits permit retry, empty input makes no API calls', async () => {
-  const { ctx, requests } = harness(new Response('test-secret', { status: 429 }));
-  assert.deepEqual(await discover([], ctx), []);
-  assert.deepEqual(await validate([], [], ctx), []);
-  await assert.rejects(
-    discover([post], ctx),
-    (e: AgentError) => e.retryable && !e.message.includes('test-secret')
-  );
-  assert.equal(ctx.saved, null);
-  assert.equal(requests.length, 1);
+test('explicit account and rate limit errors allow retry, empty input makes no calls', async () => {
+  for (const status of [401, 402, 403, 429]) {
+    const { ctx, requests } = harness(new Response('test-secret', { status }));
+    assert.deepEqual(await discover([], ctx), []);
+    assert.deepEqual(await validate([], [], ctx), []);
+    await assert.rejects(
+      discover([post], ctx),
+      (e: AgentError) => e.retryable && !e.message.includes('test-secret')
+    );
+    assert.equal(ctx.saved, null);
+    assert.equal(requests.length, 1);
+  }
 });
 
 test('a checkpoint cannot resume another model or run', async () => {
