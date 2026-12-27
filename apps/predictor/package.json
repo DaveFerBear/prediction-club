@@ -1,0 +1,19 @@
+{
+  "name": "@prediction-club/predictor",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node --import tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test src/*.test.ts src/agents/*.test.ts"
+  },
+  "dependencies": {
+    "@prediction-club/shared": "*",
+    "tsx": "^4.20.3",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "typescript": "^5.3.3"
+  }
+}

@@ -1,0 +1,18 @@
+[
+  {
+    "clubSlug": "elon-predicts",
+    "accounts": [{ "authorId": "44196397", "handle": "elonmusk" }],
+    "matching": "standard"
+  },
+  {
+    "clubSlug": "all-in-predicts",
+    "accounts": [
+      { "authorId": "3291691", "handle": "chamath" },
+      { "authorId": "3840", "handle": "Jason" },
+      { "authorId": "1137701", "handle": "DavidSacks" },
+      { "authorId": "16359535", "handle": "friedberg" }
+    ],
+    "matching": "standard",
+    "guidance": "Attribute a call to its individual author. A host quoting another host does not imply endorsement."
+  }
+]
