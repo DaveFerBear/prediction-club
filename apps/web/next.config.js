@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Shorten the window where a dev rebuild can replace a chunk mid-download.
+  compress: process.env.NODE_ENV !== 'development',
   // Keep the dev compiler from walking every chain and wallet integration.
   experimental: {
     optimizePackageImports:
