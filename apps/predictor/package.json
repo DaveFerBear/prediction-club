@@ -9,6 +9,8 @@
   },
   "dependencies": {
     "@prediction-club/shared": "*",
+    "cheerio": "1.2.0",
+    "saxes": "6.0.0",
     "tsx": "^4.20.3",
     "zod": "^3.22.4"
   },
