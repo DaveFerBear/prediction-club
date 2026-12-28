@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { formatUsdAmount } from '@prediction-club/shared';
 import { Button, Skeleton } from '@prediction-club/ui';
 import { clubDisplayName } from '@/components/club-icon';
 import { Header } from '@/components/header';
@@ -10,7 +9,6 @@ import { useHomeData } from '@/hooks';
 
 export default function HomePage() {
   const { data, error, isLoading } = useHomeData();
-  const { medianSimpleReturn30d: median, totalAllTimeVolume, publicClubCount } = data.kpis;
 
   return (
     <>
@@ -85,36 +83,22 @@ export default function HomePage() {
                 Club activity is temporarily unavailable.
               </p>
             ) : (
-              <>
-                <ul className="divide-y border-t">
-                  {data.clubs.slice(0, 3).map((club) => (
-                    <li key={club.id}>
-                      <Link
-                        href={`/clubs/${club.slug}`}
-                        className="flex min-h-11 items-center justify-between gap-3 py-2 hover:text-brand"
-                      >
-                        <span className="truncate font-semibold">{clubDisplayName(club.name)}</span>
-                        <span className="shrink-0 text-[13px] text-muted-foreground">
-                          {club._count.predictionRounds}{' '}
-                          {club._count.predictionRounds === 1 ? 'pick' : 'picks'}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-                <details className="disclosure">
-                  <summary>Activity across {publicClubCount} public clubs</summary>
-                  <div className="space-y-1 pb-3 text-[13px] text-muted-foreground">
-                    <p>Total volume · ${formatUsdAmount(totalAllTimeVolume)}</p>
-                    <p>
-                      Median 30-day return ·{' '}
-                      {median === null
-                        ? 'No activity'
-                        : `${median > 0 ? '+' : ''}${(median * 100).toFixed(1)}%`}
-                    </p>
-                  </div>
-                </details>
-              </>
+              <ul className="divide-y border-t">
+                {data.clubs.slice(0, 3).map((club) => (
+                  <li key={club.id}>
+                    <Link
+                      href={`/clubs/${club.slug}`}
+                      className="flex min-h-11 items-center justify-between gap-3 py-2 hover:text-brand"
+                    >
+                      <span className="truncate font-semibold">{clubDisplayName(club.name)}</span>
+                      <span className="shrink-0 text-[13px] text-muted-foreground">
+                        {club._count.predictionRounds}{' '}
+                        {club._count.predictionRounds === 1 ? 'pick' : 'picks'}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         </section>
