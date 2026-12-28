@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { fanAccounts } from './fan-accounts';
 import {
+  FAN_ROSTER,
+  loadRoster,
   loadClubs,
   marketSnapshot,
   predictionId,
@@ -85,4 +88,32 @@ test('strict submission schema and stable identity independent of interpretation
   assert.notEqual(predictionId(p), predictionId({ ...p, marketId: '124' }));
   assert.throws(() => predictionSchema.parse({ ...p, commitAmount: '1000000' }));
   assert.throws(() => predictionSchema.parse({ ...p, source: { ...p.source, adminUserId: 'a' } }));
+});
+
+test('bundled roster pins every active user, holds inaccessible profiles and preserves the pilots', () => {
+  const { clubs, intervals, total } = loadRoster(FAN_ROSTER);
+  const handles = clubs.flatMap((c) => c.accounts.map((a) => a.handle.toLowerCase()));
+  assert.equal(total, 1000);
+  assert.equal(new Set(fanAccounts.map(([h]) => h.toLowerCase())).size, total);
+  assert.equal(clubs.length, 986);
+  assert.equal(intervals.size, 989);
+  assert.equal(new Set(handles).size, intervals.size);
+  const n = (interval: number) => [...intervals.values()].filter((v) => v === interval).length;
+  assert.deepEqual([n(40), n(240), n(1440)], [39, 885, 65]);
+  for (const [handle, authorId, minutes] of fanAccounts) {
+    if (!minutes) assert.ok(!handles.includes(handle.toLowerCase()));
+    else assert.equal(intervals.get(authorId!), minutes);
+  }
+  assert.deepEqual(clubs.find((c) => c.clubSlug === 'elon-predicts')?.accounts, [
+    { authorId: '44196397', handle: 'elonmusk' },
+  ]);
+  assert.deepEqual(
+    clubs
+      .find((c) => c.clubSlug === 'all-in-predicts')
+      ?.accounts.map((a) => a.handle)
+      .sort(),
+    ['DavidSacks', 'Jason', 'chamath', 'friedberg']
+  );
+  assert.throws(() => loadRoster('{"roster":"unexpected"}'));
+  assert.throws(() => loadRoster('{"roster":"fan-clubs-1000","additional":true}'));
 });

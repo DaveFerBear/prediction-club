@@ -1,6 +1,7 @@
 // Server-only contract between Predictor and web. Keep this out of the browser barrel.
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { fanAccounts } from './fan-accounts';
 
 export const MAX_SOURCE_AGE_MS = 24 * 60 * 60 * 1000;
 const id = z.string().regex(/^[1-9]\d{0,29}$/);
@@ -26,9 +27,8 @@ const club = z
 export type PredictorAccount = z.infer<typeof account>;
 export type PredictorClub = z.infer<typeof club>;
 
-export function loadClubs(raw?: string): PredictorClub[] {
-  if (!raw) return [];
-  const clubs = z.array(club).parse(JSON.parse(raw));
+function validateClubs(input: unknown): PredictorClub[] {
+  const clubs = z.array(club).parse(input);
   const slugs = new Set<string>();
   const handles = new Map<string, string>();
   const authors = new Map<string, string>();
@@ -51,6 +51,56 @@ export function loadClubs(raw?: string): PredictorClub[] {
     }
   }
   return clubs;
+}
+
+// Keep the allowlist in one server-only package, not a 100 KB environment variable.
+// Both the web endpoint and worker still have to opt in to this specific snapshot.
+export const FAN_ROSTER = '{"roster":"fan-clubs-1000"}';
+
+function buildFanRoster() {
+  const groups = new Map<string, PredictorClub>();
+  const intervals = new Map<string, number>();
+  const hosts = new Set(['jason', 'davidsacks', 'chamath', 'friedberg']);
+  for (const [handle, authorId, minutes] of fanAccounts) {
+    if (!authorId || !minutes) continue;
+    const key = handle.toLowerCase();
+    const label = hosts.has(key)
+      ? 'all-in'
+      : key === 'elonmusk'
+        ? 'elon'
+        : key.replace(/_+/g, '-').replace(/^-|-$/g, '');
+    if (intervals.has(authorId) || (groups.has(label) && !hosts.has(key)))
+      throw new Error('Duplicate fan club identity');
+    const group: PredictorClub = groups.get(label) ?? {
+      clubSlug: label + '-predicts',
+      accounts: [],
+      matching: 'standard',
+      ...(hosts.has(key)
+        ? {
+            guidance:
+              'Attribute a call to its individual author. A host quoting another host does not imply endorsement.',
+          }
+        : {}),
+    };
+    group.accounts.push({ authorId, handle });
+    groups.set(label, group);
+    intervals.set(authorId, minutes);
+  }
+  return { clubs: validateClubs([...groups.values()]), intervals, total: fanAccounts.length };
+}
+
+let bundled: ReturnType<typeof buildFanRoster> | undefined;
+export function loadRoster(raw?: string) {
+  const input = raw ? JSON.parse(raw) : [];
+  if (JSON.stringify(input) === FAN_ROSTER) return (bundled ??= buildFanRoster());
+  const clubs = validateClubs(input);
+  const intervals = new Map<string, number>();
+  for (const group of clubs) for (const { authorId } of group.accounts) intervals.set(authorId, 40);
+  return { clubs, intervals, total: intervals.size };
+}
+
+export function loadClubs(raw?: string): PredictorClub[] {
+  return loadRoster(raw).clubs;
 }
 
 const source = account.extend({
