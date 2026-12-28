@@ -16,9 +16,13 @@ function status(link: string) {
   return { handle: match[1].toLowerCase(), postId: match[2] };
 }
 
+// RSS rounds off milliseconds. The X ID preserves them, even on an old pin.
+export function postedMillis(postId: string) {
+  return Number(BigInt(postId) >> 22n) + 1288834974657;
+}
+
 function source(account: PredictorAccount, postId: string) {
-  // RSS rounds off milliseconds. The X ID preserves them, even on an old pin.
-  const time = Number(BigInt(postId) >> 22n) + 1288834974657;
+  const time = postedMillis(postId);
   return {
     authorId: account.authorId,
     handle: account.handle,
