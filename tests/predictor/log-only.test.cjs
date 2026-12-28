@@ -19,7 +19,7 @@ test('TeaPaw → both agents → verified author → authenticated web request e
     NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED: 'true',
   };
   const settings = config(env);
-  settings.clubs = settings.clubs.filter((c) => c.clubSlug === 'kimmonismus-predicts');
+  settings.clubs = settings.clubs.filter((c) => c.clubSlug === 'kimmonismus');
   const web = {
     PREDICTOR_CLUBS_JSON: env.PREDICTOR_CLUBS_JSON,
     PREDICTOR_SERVICE_TOKEN_SHA256: createHash('sha256')
@@ -175,7 +175,7 @@ test('TeaPaw → both agents → verified author → authenticated web request e
   const logged = logs.filter((l) => l.event === 'predictor.prediction');
   assert.equal(logged.length, 1);
   assert.equal(logged[0].status, 'LOGGED');
-  assert.equal(logged[0].predictionId, 'predictor:kimmonismus-predicts:' + post.id + ':234');
+  assert.equal(logged[0].predictionId, 'predictor:kimmonismus:' + post.id + ':234');
   assert.equal(logged[0].rationale, review.explanation);
   assert.ok(logs.some((l) => l.event === 'submission' && l.kind === 'logged'));
   const credentials = {

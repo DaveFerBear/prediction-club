@@ -64,15 +64,15 @@ function buildFanRoster() {
   for (const [handle, authorId, minutes] of fanAccounts) {
     if (!authorId || !minutes) continue;
     const key = handle.toLowerCase();
-    const label = hosts.has(key)
+    const clubSlug = hosts.has(key)
       ? 'all-in'
       : key === 'elonmusk'
         ? 'elon'
         : key.replace(/_+/g, '-').replace(/^-|-$/g, '');
-    if (intervals.has(authorId) || (groups.has(label) && !hosts.has(key)))
+    if (intervals.has(authorId) || (groups.has(clubSlug) && !hosts.has(key)))
       throw new Error('Duplicate fan club identity');
-    const group: PredictorClub = groups.get(label) ?? {
-      clubSlug: label + '-predicts',
+    const group: PredictorClub = groups.get(clubSlug) ?? {
+      clubSlug,
       accounts: [],
       matching: 'standard',
       ...(hosts.has(key)
@@ -83,7 +83,7 @@ function buildFanRoster() {
         : {}),
     };
     group.accounts.push({ authorId, handle });
-    groups.set(label, group);
+    groups.set(clubSlug, group);
     intervals.set(authorId, minutes);
   }
   return { clubs: validateClubs([...groups.values()]), intervals, total: fanAccounts.length };

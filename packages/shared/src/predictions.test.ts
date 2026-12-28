@@ -96,6 +96,7 @@ test('bundled roster pins every active user, holds inaccessible profiles and pre
   assert.equal(total, 1000);
   assert.equal(new Set(fanAccounts.map(([h]) => h.toLowerCase())).size, total);
   assert.equal(clubs.length, 986);
+  assert.ok(clubs.every((c) => !c.clubSlug.endsWith('-predicts') && c.clubSlug !== 'create'));
   assert.equal(intervals.size, 989);
   assert.equal(new Set(handles).size, intervals.size);
   const n = (interval: number) => [...intervals.values()].filter((v) => v === interval).length;
@@ -104,12 +105,12 @@ test('bundled roster pins every active user, holds inaccessible profiles and pre
     if (!minutes) assert.ok(!handles.includes(handle.toLowerCase()));
     else assert.equal(intervals.get(authorId!), minutes);
   }
-  assert.deepEqual(clubs.find((c) => c.clubSlug === 'elon-predicts')?.accounts, [
+  assert.deepEqual(clubs.find((c) => c.clubSlug === 'elon')?.accounts, [
     { authorId: '44196397', handle: 'elonmusk' },
   ]);
   assert.deepEqual(
     clubs
-      .find((c) => c.clubSlug === 'all-in-predicts')
+      .find((c) => c.clubSlug === 'all-in')
       ?.accounts.map((a) => a.handle)
       .sort(),
     ['DavidSacks', 'Jason', 'chamath', 'friedberg']

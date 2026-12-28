@@ -1,11 +1,11 @@
 [
   {
-    "clubSlug": "elon-predicts",
+    "clubSlug": "elon",
     "accounts": [{ "authorId": "44196397", "handle": "elonmusk" }],
     "matching": "standard"
   },
   {
-    "clubSlug": "all-in-predicts",
+    "clubSlug": "all-in",
     "accounts": [
       { "authorId": "3291691", "handle": "chamath" },
       { "authorId": "3840", "handle": "Jason" },

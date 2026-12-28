@@ -35,7 +35,7 @@ For the 1,000-account fan club roster, set this literal value on web and Predict
 export PREDICTOR_CLUBS_JSON='{"roster":"fan-clubs-1000"}'
 ```
 
-The [shared roster](../packages/shared/src/fan-accounts.ts) contains the Dec 18 roster and pinned X user IDs. A zero interval or missing ID excludes the entry from ingestion and the web allowlist. It schedules 989 authors across 986 destinations. Elon keeps `elon-predicts`, the four All-In hosts share `all-in-predicts`, and every other active handle has an individual slug. The five protected and six unavailable timelines stay on hold. Review ownership, set the numeric ID as a string and choose an interval before restoring one. No database clubs or memberships are created.
+The [shared roster](../packages/shared/src/fan-accounts.ts) contains the Dec 18 roster and pinned X user IDs. A zero interval or missing ID excludes the entry from ingestion and the web allowlist. It schedules 989 authors across 986 destinations. Elon keeps `elon`, the four All-In hosts share `all-in`, and every other active handle uses its lowercase name with internal underscores converted to hyphens and leading or trailing underscores removed. The five protected and six unavailable timelines stay on hold. Review ownership, set the numeric ID as a string and choose an interval before restoring one. No database clubs or memberships are created.
 
 | Accounts | Normal interval | Scheduled reads per day |
 | ---: | --- | ---: |
