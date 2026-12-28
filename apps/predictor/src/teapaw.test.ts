@@ -99,6 +99,15 @@ test('HTML replaces corrupt and failed RSS but never accepts incomplete paginati
   );
 });
 
+test('gap recovery goes back to the previous visible post even when the last feed was cached', async () => {
+  const { result, urls } = replay([rss(-1, -4), html([-1, -41], 'next'), html([-44, -50])]);
+  assert.deepEqual(
+    (await result).posts.map((p) => p.source.postId),
+    [-50, -44, -41, -4, -1].map(id)
+  );
+  assert.equal(urls.length, 3);
+});
+
 test('challenges and rate limits are never retried via HTML', async (t) => {
   const target = new URL(profile);
   const signal = new AbortController().signal;

@@ -1,9 +1,9 @@
 # Predictor
 
-**Log-only implementation.** Predictor follows X accounts, uses the OpenAI Agents API to match forecasts to Polymarket and submits approved interpretations to the web application. Web validates each submission and writes a structured log. The endpoint has no database, wallet or trading calls. Enabling web orders or running Chainworker in full mode cannot turn these submissions into trades.
+**Log-only implementation.** Predictor reads public X posts from TeaPaw RSS with HTML recovery, uses the OpenAI Agents API to match forecasts to Polymarket and submits approved interpretations to the web application. Web validates each submission and writes a structured log. The endpoint has no database, wallet or trading calls. Enabling web orders or running Chainworker in full mode cannot turn these submissions into trades.
 
 ```text
-X timelines → Predictor → POST /api/internal/predictions → web log
+TeaPaw feeds → Predictor → POST /api/internal/predictions → web log
                   ↕                    ↑
          Sol and Astra        Fresh Polymarket rules
                   ↕
@@ -16,25 +16,37 @@ X timelines → Predictor → POST /api/internal/predictions → web log
 
 Use Node 22 and Yarn from the repository root. Run `yarn test:predictor` for the offline suite. It uses simulated upstream services and passes an actual submission through the web route, including a check with the web order flag enabled. No X, OpenAI or wallet credentials are needed for tests.
 
-To run against live sources, provide the settings below through the two services' environments. Keep secrets out of source control and shell history. Live polling can incur X and OpenAI charges. Use a dedicated OpenAI project and monitor usage.
+To run against live sources, provide the settings below through the two services' environments. Keep secrets out of source control and shell history. Public RSS, HTML and individual post identity checks use no paid X API. Live matching incurs OpenAI charges. Set an appropriate budget for the project before enabling the worker. The per-session limit does not cap daily cost.
 
 | Variable | Where | Value |
 | --- | --- | --- |
-| `PREDICTOR_CLUBS_JSON` | Web and Predictor | The same JSON roster. Use a single line for environment files. |
+| `PREDICTOR_CLUBS_JSON` | Web and Predictor | Set the same selector or explicit JSON roster on both services. Use a single line. |
 | `PREDICTOR_SERVICE_TOKEN` | Predictor | Dedicated secret, 32 to 512 visible ASCII characters without spaces. Use 32 random bytes encoded as hex. |
 | `PREDICTOR_SERVICE_TOKEN_SHA256` | Web | SHA-256 of the exact bearer token as a UTF-8 string, encoded as 64 hex characters. Keep the original token out of web configuration. |
 | `PREDICTOR_WEB_ORIGIN` | Predictor | HTTPS origin of web, without a path. HTTP is allowed for loopback development. |
-| `X_BEARER_TOKEN` | Predictor | X API access to user timelines. |
 | `OPENAI_API_KEY` | Predictor | Agents API access to GPT-6.2 Sol and GPT-6.3 Astra. |
 | `PREDICTOR_STATE_DIR` | Predictor | Defaults to `.cache/predictor` under the working directory. Compose mounts a persistent volume at `/var/lib/predictor`. |
 
-[The example roster](../apps/predictor/clubs.example.json) defines an Elon Musk club and an All-In club. It is an example, with no automatic enrollment or club creation. A slug can be evaluated before a corresponding database club exists. Pin each author by numeric X user ID and handle. Keep IDs as strings. Use `standard` for direct and grounded inferred matches, or `strict` for Astra's direct matches only. Optional `guidance` gives both agents club-specific context. Web independently checks the roster and matching policy.
+### Select the roster
 
-To use the example, export the roster in both environments and supply the secrets separately. Start web with the internal route available before starting Predictor.
+For the 1,000-account fan club roster, set this literal value on web and Predictor. Redeploy the web code with the updated shared package before starting the worker. Existing five-account JSON remains a five-account override.
 
 ```sh
-export PREDICTOR_CLUBS_JSON="$(node -p "JSON.stringify(require('./apps/predictor/clubs.example.json'))")"
+export PREDICTOR_CLUBS_JSON='{"roster":"fan-clubs-1000"}'
 ```
+
+The [shared roster](../packages/shared/src/fan-accounts.ts) contains the Dec 18 roster and pinned X user IDs. A zero interval or missing ID excludes the entry from ingestion and the web allowlist. It schedules 989 authors across 986 destinations. Elon keeps `elon-predicts`, the four All-In hosts share `all-in-predicts`, and every other active handle has an individual slug. The five protected and six unavailable timelines stay on hold. Review ownership, set the numeric ID as a string and choose an interval before restoring one. No database clubs or memberships are created.
+
+| Accounts | Normal interval | Scheduled reads per day |
+| ---: | --- | ---: |
+| 39 priority and high-volume | 40 minutes | 1,404 |
+| 885 other recent | 4 hours | 5,310 |
+| 65 older-only | Daily reactivation check | 65 |
+| **989** | | **6,779** |
+
+These counts exclude HTML recovery, retries and post verification. Daily checks can miss posts near the 24-hour eligibility boundary. A recent post on a dormant account changes its next check to four hours. Free public feeds have no guaranteed availability, completeness or freshness. Review upstream terms before commercial use.
+
+For a smaller trial, both services also accept a custom JSON array like [the five-author example](../apps/predictor/clubs.example.json). Custom rosters poll every 40 minutes. Use `standard` for direct and grounded inferred matches or `strict` for direct matches only. Optional `guidance` supplies context to both agents. Web independently checks the roster and matching policy.
 
 To calculate the verifier from the worker's gitignored environment file, run the following from the repository root. Copy the output to `PREDICTOR_SERVICE_TOKEN_SHA256` on web. Redeploy web after rotating it.
 
@@ -59,9 +71,9 @@ Run `bash apps/predictor/deploy.sh` from the repository root with Node 22.12+, D
 
 On first use this provisions a **billable** Debian 12 e2-small VM with a 20 GB balanced disk, no attached service account and no published container ports. It loads the Linux amd64 image built from committed HEAD via SSH. Provisioning and image installation can finish even if a credential is missing. In that case the command exits with an error and leaves the worker stopped on a new VM or unchanged on an existing VM.
 
-Set `X_BEARER_TOKEN`, `OPENAI_API_KEY`, `PREDICTOR_CLUBS_JSON` and `PREDICTOR_SERVICE_TOKEN` in the environment or gitignored `apps/predictor/.env` with permissions 0600. Use a single line per value. The script targets `https://0x1.club` and checks authentication with an empty JSON object. It expects a validation error before attempting to replace an existing container. This check does not verify the roster. Keep the roster identical on both services.
+Set `OPENAI_API_KEY`, `PREDICTOR_CLUBS_JSON` and `PREDICTOR_SERVICE_TOKEN` in the environment or gitignored `apps/predictor/.env` with permissions 0600. Use a single line per value. The script targets `https://0x1.club` and submits a deliberately expired probe for the last configured club. It expects `STALE_SOURCE` before replacing the running container. This checks authentication and one roster entry without a market read or a prediction log. It catches a web service still set to the pilot roster. It does not prove every entry agrees.
 
-The worker persists checkpoints in the Docker volume `prediction-club-predictor_state` on the VM boot disk. Preserve the volume across updates. On a fresh volume, the first scan initializes cursors. Inspect the next scan five minutes later for `predictor.source_error`, and look for a `predictor.submission` event with `kind` equal to `logged` once a match qualifies. A healthy heartbeat alone cannot verify upstream access.
+The worker persists checkpoints in the Docker volume `prediction-club-predictor_state` on the VM boot disk. Preserve the volume across updates. On a fresh volume, the first scan initializes cursors. Inspect the next scans for `predictor.source_error` and `predictor.html_fallback`, and look for a `predictor.submission` event with `kind` equal to `logged` once a match qualifies. A healthy heartbeat alone cannot verify upstream access.
 
 ```sh
 zone="$(gcloud compute instances list --project=prediction-club --filter='name=predictor-qro' --format='value(zone.basename())')"
@@ -71,11 +83,13 @@ gcloud compute ssh predictor-qro --project=prediction-club --zone="$zone" \
 
 ## Processing and recovery
 
-1. **Ingest.** On first startup, record each account's activation time. Every five minutes, fetch complete X timeline pages through 15 seconds before the scan, with a one-minute overlap. Skip reposts and previously seen post IDs. A failed page keeps that account's cursor in place while others progress. A poll with no new posts or pending work makes no model calls.
+1. **Ingest.** Record activation time without backfilling old posts. Schedule accounts across five-minute scans, with at most 30 accounts per scan and eight seconds between TeaPaw requests. Read `/{handle}/with_replies/rss`. Filter reposts, check attribution, separate quoted content and parse timestamps from exact post IDs. Revisit visible IDs so late arrivals can be recovered. When RSS fails or loses overlap with the last page, follow up to 12 HTML pages on the same timeline. Require coverage back to the last observed post or the age boundary. Incomplete pagination preserves the checkpoint. Provider rate limits pause the whole reader for at least 15 minutes and honor a longer retry interval. Access challenges pause it for 24 hours. Inspect the reason before resuming. Keep the inbox, recent IDs and per-account progress together on disk. Filter standalone greetings, links and reactions before research. Preserve short calls, quotes and implicit signals such as orange dots.
 2. **Research.** Sol receives the post, author, UTC time, quoted context when available and guidance. It can search live Polymarket contracts repeatedly and inspect their resolution rules. It can abstain. A proposal needs a verified search result and rule read for that specific post. Clubs sharing a source and guidance share the research.
 3. **Validate.** Astra gets the evidence, exact contract, proposed side and hypothesis in a separate session without tools. The worker rejects invalid outputs and applies each club's matching policy. Multiple independent calls from one post go into different validation batches.
 4. **Deduplicate.** Track a club's selected condition through its scheduled end. Log repeats and contradictory calls. When Gamma provides an event ID, collapse competing contracts from the same post and event. These checks cannot identify every paraphrase or group equivalent contracts across unrelated events.
-5. **Submit.** Save the exact request before delivery. Retry transient failures with backoff up to one hour. Freeze the source cursor until the batch and its submissions have a disposition. Stale sources expire after 24 hours, including after downtime. A removed club or an expired market is skipped.
+5. **Submit.** Save the exact request before delivery. RSS has no stable numeric author ID. Before sending a proposal to web, read the exact post via the public FxTwitter status endpoint and require the post ID, handle and numeric user ID to match. A mismatch or repost is skipped. An unavailable verifier delays delivery. Retry transient failures with backoff up to one hour. Stale sources expire after 24 hours, including after downtime. A removed club or an expired market is skipped.
+
+Ingestion and research run independently in one process. The last completed source cursor stays separate from the pending ingestion cursor while research or submissions are outstanding. A slow research session cannot stall scheduled reads. A fresh Gamma cache is created for each research poll.
 
 The worker runs up to four concurrent sessions in each of four waves per poll. Each Sol batch contains up to 20 inputs. Each Astra batch contains up to 18 proposals. Each session requests a 75-cent spend limit. The limits apply per session and poll. Costs vary with posting volume, tools and model usage.
 
@@ -85,7 +99,7 @@ Inspect JSON lines in the worker and web logs.
 
 | Event | Meaning |
 | --- | --- |
-| `predictor.scan`, `predictor.source_error` | Source activity and incomplete reads |
+| `predictor.scan`, `predictor.source_error`, `predictor.html_fallback` | Due accounts, reads, filtered inputs, incomplete reads and gap recovery |
 | `predictor.agent_session`, `predictor.agent_tool`, `predictor.agent_usage` | Model session, tool counts, usage and reported spend when available |
 | `predictor.no_match`, `predictor.review`, `predictor.policy_skip` | Research abstention, review reasons and club filtering |
 | `predictor.proposal`, `predictor.submission` | Candidate details and delivery result |

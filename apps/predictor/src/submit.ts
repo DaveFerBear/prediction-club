@@ -1,4 +1,8 @@
-import { predictionId, type PredictionSubmission } from '@prediction-club/shared/predictions';
+import {
+  predictionId,
+  type PredictorClub,
+  type PredictionSubmission,
+} from '@prediction-club/shared/predictions';
 
 export type Receipt = { kind: 'logged' } | { kind: 'skip' | 'retry'; reason: string };
 
@@ -47,5 +51,22 @@ export function createSubmitter(origin: string, token: string, signal: AbortSign
     } catch {
       return { kind: 'retry', reason: 'WEB_UNAVAILABLE' };
     }
+  };
+}
+
+// Web checks club membership before source age and rejects stale posts before
+// reading a market or logging. Sample the last club so a pilot-only deployment
+// cannot accidentally accept the full worker's startup check.
+export function rosterProbe(clubs: PredictorClub[]): PredictionSubmission {
+  const club = clubs.at(-1)!;
+  return {
+    clubSlug: club.clubSlug,
+    source: { ...club.accounts[0], postId: '1', postedAt: '2010-01-01T00:00:00Z' },
+    marketId: '1',
+    outcome: 'Yes',
+    rulesDigest: '0'.repeat(64),
+    forecast: 'Deployment check',
+    rationale: 'Expired configuration probe',
+    matchKind: 'direct',
   };
 }

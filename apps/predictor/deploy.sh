@@ -73,8 +73,8 @@ if (invalid.length) {
 for (const k of keys) console.log(k + '=' + process.env[k]);
 JS
 
-# Test the candidate with an invalid body before stopping a running poller.
-# A matching credential must pass authentication and reach request validation.
+# Verify credentials and a roster entry before stopping a running poller.
+# The expired probe cannot pass the source age check or reach a market read.
 remote_script="$(cat <<'REMOTE'
 set -euo pipefail
 umask 077
@@ -99,10 +99,10 @@ cat > "$settings"
 env_args=(--env-file "$settings" -e PREDICTOR_WEB_ORIGIN=https://0x1.club -e PREDICTOR_STATE_DIR=/var/lib/predictor)
 docker run --rm "${env_args[@]}" "$1" node --import tsx -e '
   const { config } = require("./src/config.ts");
-  const { createSubmitter } = require("./src/submit.ts");
+  const { createSubmitter, rosterProbe } = require("./src/submit.ts");
   const c = config(process.env);
-  createSubmitter(c.webOrigin, c.serviceToken, AbortSignal.timeout(20000))({}).then(result => {
-    if (result.kind !== "skip" || result.reason !== "VALIDATION_ERROR") {
+  createSubmitter(c.webOrigin, c.serviceToken, AbortSignal.timeout(20000))(rosterProbe(c.clubs)).then(result => {
+    if (result.kind !== "skip" || result.reason !== "STALE_SOURCE") {
       console.error("Web endpoint rejected preflight:", result.reason);
       process.exit(1);
     }

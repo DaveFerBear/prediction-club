@@ -169,7 +169,10 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
     }
     cursor.pending = until;
     cursor.anchors = page.anchors;
-    cursor.nextPoll = now + interval;
+    // Profiles with only old posts start on a daily reactivation check.
+    // New authored activity moves them to the regular four-hour cadence.
+    const activeAgain = interval === 1440 * minute && page.posts.length > 0;
+    cursor.nextPoll = now + (activeAgain ? 240 * minute : interval);
     save();
   }
   save();
@@ -352,7 +355,12 @@ async function deliver({ state, save }: Store, deps: Dependencies) {
 
 export async function processJobs(store: Store, deps: Dependencies) {
   const { state, save } = store;
-  state.jobs.push(...batchPosts(state.inbox.splice(0)));
+  const cutoff = deps.now() - MAX_SOURCE_AGE_MS;
+  const fresh = state.inbox.filter((p) => Date.parse(p.source.postedAt) > cutoff);
+  if (fresh.length < state.inbox.length)
+    deps.log('expired_inbox', { count: state.inbox.length - fresh.length });
+  state.jobs.push(...batchPosts(fresh));
+  state.inbox = [];
   // Fixed waves bound concurrency and cost. Always process previous work first.
   for (let wave = 0; wave < 4; wave++) {
     deps.signal.throwIfAborted();

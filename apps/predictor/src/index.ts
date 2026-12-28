@@ -26,7 +26,7 @@ async function run() {
     intervalMs: POLL_MS,
     logOnly: true,
   });
-  const deps = runtime(settings, signal, log);
+  const feed = runtime(settings, signal, log);
   async function loop(step: () => Promise<void>) {
     while (!signal.aborted) {
       const start = Date.now();
@@ -38,10 +38,11 @@ async function run() {
   // An agent waiting on tools must never suspend feed collection.
   await Promise.all([
     loop(async () => {
-      await ingest(store, deps);
+      await ingest(store, feed);
       store.heartbeat();
     }),
-    loop(() => processJobs(store, deps)),
+    // Only the feed reader keeps its rate limiter across scans. Refresh Gamma caches each poll.
+    loop(() => processJobs(store, runtime(settings, signal, log))),
   ]);
 }
 run().catch((error) => {

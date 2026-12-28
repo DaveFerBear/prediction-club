@@ -359,3 +359,16 @@ test('pending model work cannot block new reads or lose posts on restart', async
   assert.equal(resumed.state.inbox.length, 0);
   assert.equal(resumed.state.accounts['24'].pending, undefined);
 });
+
+test('a dormant profile with renewed activity returns to four-hour reads', async () => {
+  const { store, deps, advance } = setup();
+  deps.intervals = new Map([[author.authorId, 1440]]);
+  await ingest(store, deps);
+  advance();
+  await ingest(store, deps);
+  assert.equal(store.state.accounts[author.authorId].nextPoll, deps.now() + 4 * 3600_000);
+  for (let i = 0; i < 288; i++) advance();
+  deps.discover = async () => assert.fail('stale inbox sent to model');
+  await processJobs(store, deps);
+  assert.equal(store.state.inbox.length, 0);
+});

@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { rosterProbe, createSubmitter } = require('../../apps/predictor/src/submit.ts');
 const { config } = require('../../apps/predictor/src/config.ts');
 const { runtime } = require('../../apps/predictor/src/runtime.ts');
 const { ingest, processJobs, POLL_MS } = require('../../apps/predictor/src/pipeline.ts');
@@ -188,4 +189,42 @@ test('TeaPaw → both agents → verified author → authenticated web request e
   for (const key of [env.OPENAI_API_KEY, env.PREDICTOR_SERVICE_TOKEN]) {
     assert.ok(!JSON.stringify([logs, store.state]).includes(key));
   }
+});
+
+test('deployment probe detects a pilot-only roster before any model, market or log', async (t) => {
+  const token = 'offline-roster-check-token-'.repeat(2);
+  const key = 'PREDICTOR_SERVICE_TOKEN_SHA256';
+  const { loadClubs, FAN_ROSTER } = require('@prediction-club/shared/predictions');
+  const body = rosterProbe(loadClubs(FAN_ROSTER));
+  const original = { ...process.env };
+  for (const name of [key, 'PREDICTOR_CLUBS_JSON'])
+    t.after(() => {
+      if (original[name] === undefined) delete process.env[name];
+      else process.env[name] = original[name];
+    });
+  process.env[key] = createHash('sha256').update(token).digest('hex');
+  const logs = t.mock.method(console, 'info', () => {});
+  const calls = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url.href, 'https://web.example/api/internal/predictions');
+    return POST(new Request(url, init));
+  });
+  const submit = createSubmitter('https://web.example', token, new AbortController().signal);
+  process.env.PREDICTOR_CLUBS_JSON = JSON.stringify(
+    require('../../apps/predictor/clubs.example.json')
+  );
+  assert.equal((await submit(body)).reason, 'FORBIDDEN');
+  process.env.PREDICTOR_CLUBS_JSON = FAN_ROSTER;
+  assert.deepEqual(await submit(body), { kind: 'skip', reason: 'STALE_SOURCE' });
+  const clubs = loadClubs(FAN_ROSTER);
+  let checked = 0;
+  for (const club of clubs) {
+    for (const account of club.accounts) {
+      const probe = rosterProbe([{ ...club, accounts: [account] }]);
+      assert.equal((await submit(probe)).reason, 'STALE_SOURCE', account.handle);
+      checked++;
+    }
+  }
+  assert.equal(checked, 989);
+  assert.equal(calls.mock.callCount(), 2 + checked);
+  assert.equal(logs.mock.callCount(), 0);
 });

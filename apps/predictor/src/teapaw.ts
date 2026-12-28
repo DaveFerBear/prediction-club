@@ -94,7 +94,10 @@ export async function readTimeline(
   const posts = new Map<string, SourcePost>();
   const previous = new Set(window.anchors);
   const anchors = new Set<string>();
-  const boundary = Math.max(window.since, window.through);
+  // The last response may itself have been stale. Reach the newest post
+  // actually observed on that page, even if it predates the last request.
+  const observed = window.anchors.length ? postedMillis(window.anchors[0]) : window.through;
+  const boundary = Math.max(window.since, Math.min(window.through, observed));
   function merge(page: FeedPage) {
     let overlaps = false;
     let reached = false;
