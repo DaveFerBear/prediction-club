@@ -1,17 +1,13 @@
 'use client';
 
+import { Suspense } from 'react';
 import Link from 'next/link';
-import { usePublicClubs } from '@/hooks';
-import { Button, Card, CardContent } from '@prediction-club/ui';
+import { Button } from '@prediction-club/ui';
 import { Header } from '@/components/header';
-import { ClubListError } from '@/components/club-list-error';
-import { ClubCardSkeletons, ClubGrid } from '@/components/club-card';
+import { ClubCardSkeletons } from '@/components/club-card';
+import { ClubDirectory } from '@/components/club/ClubDirectory';
 
-export default function ClubsPage({ searchParams }: { searchParams: { page?: string } }) {
-  const requested = Number(searchParams.page);
-  const page = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  const { clubs, hasMore, isLoading, error, refresh } = usePublicClubs(page);
-
+export default function ClubsPage() {
   return (
     <>
       <Header />
@@ -25,42 +21,9 @@ export default function ClubsPage({ searchParams }: { searchParams: { page?: str
           </div>
           <p className="mt-1 text-muted-foreground">See what each club predicts and why.</p>
         </div>
-
-        {isLoading ? (
-          <ClubCardSkeletons />
-        ) : error ? (
-          <ClubListError error={error} retry={refresh} next="/clubs" />
-        ) : !clubs.length && page > 1 ? (
-          <Button asChild variant="outline">
-            <Link href="/clubs">Back to all clubs</Link>
-          </Button>
-        ) : clubs.length === 0 ? (
-          <Card className="bg-muted">
-            <CardContent className="py-8 text-center">
-              <h2 className="text-lg font-semibold">No public clubs yet</h2>
-              <p className="mt-1 text-muted-foreground">Start a club to share your predictions.</p>
-            </CardContent>
-          </Card>
-        ) : (
-          <>
-            <ClubGrid clubs={clubs} />
-            {(page > 1 || hasMore) && (
-              <nav aria-label="Club pages" className="flex items-center justify-center gap-4">
-                {page > 1 && (
-                  <Button asChild variant="outline" size="sm">
-                    <Link href={page === 2 ? '/clubs' : `/clubs?page=${page - 1}`}>Previous</Link>
-                  </Button>
-                )}
-                <span className="text-[13px] text-muted-foreground">Page {page}</span>
-                {hasMore && (
-                  <Button asChild variant="outline" size="sm">
-                    <Link href={`/clubs?page=${page + 1}`}>Next</Link>
-                  </Button>
-                )}
-              </nav>
-            )}
-          </>
-        )}
+        <Suspense fallback={<ClubCardSkeletons />}>
+          <ClubDirectory />
+        </Suspense>
       </main>
     </>
   );

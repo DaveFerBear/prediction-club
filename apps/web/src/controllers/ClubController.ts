@@ -3,6 +3,7 @@ import { slugify } from '@prediction-club/shared';
 import { activeRoundWhere, effectiveRoundStatus } from '@/lib/round-status';
 import { memberAlias } from '@/lib/display-name';
 import { aiModelForClub } from '@/lib/ai-managers';
+import { searchPublicClubs } from '@/lib/public-club-search';
 
 function withAiModel<T extends { slug: string }>(club: T) {
   return { ...club, aiModel: aiModelForClub(club.slug) };
@@ -24,6 +25,7 @@ export interface ListClubsInput {
 export interface ListPublicClubsInput {
   page?: number;
   pageSize?: number;
+  query?: string;
 }
 
 export interface UpdateClubInput {
@@ -150,24 +152,32 @@ export class ClubController {
   }
 
   static async listPublic(input: ListPublicClubsInput = {}) {
-    const { page = 1, pageSize = 10 } = input;
+    const { page = 1, pageSize = 36 } = input;
     const skip = (page - 1) * pageSize;
+    const query = input.query?.trim();
+    const matches = query ? await searchPublicClubs(query) : null;
+    const pageIds = matches?.slice(skip, skip + pageSize);
     const where = { isPublic: true };
 
     const [clubs, total] = await Promise.all([
       prisma.club.findMany({
-        where,
-        skip,
+        where: pageIds ? { ...where, id: { in: pageIds } } : where,
+        skip: pageIds ? 0 : skip,
         take: pageSize,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         include: {
           _count: {
             select: { members: { where: { status: 'ACTIVE' } }, predictionRounds: true },
           },
         },
       }),
-      prisma.club.count({ where }),
+      matches ? matches.length : prisma.club.count({ where }),
     ]);
+
+    if (pageIds) {
+      const position = new Map(pageIds.map((id, index) => [id, index]));
+      clubs.sort((a, b) => position.get(a.id)! - position.get(b.id)!);
+    }
 
     return {
       items: clubs.map(withAiModel),

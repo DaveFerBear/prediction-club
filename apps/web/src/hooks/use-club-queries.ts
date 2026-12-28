@@ -173,8 +173,15 @@ export function useClubs() {
   return useClubList('/api/clubs');
 }
 
-export function usePublicClubs(page = 1) {
-  return useClubList(page === 1 ? '/api/clubs/public' : `/api/clubs/public?page=${page}`);
+export function clubListQuery(page: number, query: string) {
+  const params = new URLSearchParams();
+  if (query) params.set('q', query);
+  if (page > 1) params.set('page', String(page));
+  return params.size ? `?${params}` : '';
+}
+
+export function usePublicClubs(page = 1, query = '') {
+  return useClubList('/api/clubs/public' + clubListQuery(page, query));
 }
 
 export function useClub(slug?: string) {

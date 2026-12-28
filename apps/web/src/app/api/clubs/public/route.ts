@@ -11,8 +11,12 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const page = parseInt(searchParams.get('page') || '1');
-    const pageSize = parseInt(searchParams.get('pageSize') || '10');
-    const result = await ClubController.listPublic({ page, pageSize });
+    const pageSize = searchParams.get('pageSize');
+    const result = await ClubController.listPublic({
+      page,
+      pageSize: pageSize ? parseInt(pageSize) : undefined,
+      query: searchParams.get('q')?.trim().slice(0, 100),
+    });
     const clubIds = result.items.map((club) => club.id);
     const [volumeByClub, perfByClub] = await Promise.all([
       LedgerController.getClubsActiveCommitVolume({ clubIds }),
