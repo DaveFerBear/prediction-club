@@ -65,7 +65,7 @@ export function FeaturedClubs({ clubs }: { clubs: HomeClubItem[] }) {
               className="group flex w-full min-w-0 flex-col gap-2.5 rounded-xl border bg-card p-3 shadow-paper transition-colors hover:border-brand/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:p-3.5"
             >
               <div className="flex items-center gap-3">
-                <ClubIcon name={club.name} />
+                <ClubIcon name={club.name} slug={club.slug} />
                 <h2 className="min-w-0 flex-1 break-words text-xl leading-[1.18] sm:truncate">
                   {name}
                 </h2>

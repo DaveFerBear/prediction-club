@@ -2,14 +2,14 @@ import { ClubIcon, clubDisplayName } from '@/components/club-icon';
 import type { ClubListItem } from '@/hooks';
 
 type ClubHeroPanelProps = {
-  club: Pick<ClubListItem, 'name' | 'isPublic'>;
+  club: Pick<ClubListItem, 'name' | 'slug' | 'isPublic'>;
   membershipLabel?: string | null;
 };
 
 export function ClubHeroPanel({ club, membershipLabel }: ClubHeroPanelProps) {
   return (
     <div className="flex min-w-0 items-center gap-3">
-      <ClubIcon name={club.name} />
+      <ClubIcon name={club.name} slug={club.slug} />
       <div className="min-w-0">
         <h1 className="break-words text-[22px] leading-[1.18] max-[375px]:text-lg">
           {clubDisplayName(club.name)}

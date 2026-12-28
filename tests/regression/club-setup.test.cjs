@@ -102,6 +102,24 @@ const { AppSessionContext } = require('@/hooks/use-app-session');
 const { ClubTreasuryCard } = require('@/components/club/ClubTreasuryCard');
 const account = { authenticated: true, user: { id: 'viewer' } };
 
+test('fan club avatars cover the active roster and ordinary clubs retain their initials', () => {
+  const { loadRoster, FAN_ROSTER } = require('@prediction-club/shared/predictions');
+  const { ClubIcon, clubAvatarUrl } = require('@/components/club-icon');
+  for (const { clubSlug } of loadRoster(FAN_ROSTER).clubs) {
+    assert.match(
+      clubAvatarUrl(clubSlug),
+      /^https:\/\/pbs\.twimg\.com\/profile_images\/\d+\/[\w-]+_200x200\.(png|jpe?g)$/,
+      clubSlug
+    );
+  }
+  assert.equal(clubAvatarUrl('constructor'), null);
+  assert.equal(clubAvatarUrl('weekend-watch'), null);
+  const fallback = renderToStaticMarkup(
+    React.createElement(ClubIcon, { name: 'Weekend Watch', slug: 'weekend-watch' })
+  );
+  assert.match(fallback, />WW</);
+});
+
 test('changing AI configuration leaves the same club card and byline unchanged', () => {
   const { ClubCard } = require('@/components/club-card');
   const { ClubHeroPanel } = require('@/components/club/ClubHeroPanel');

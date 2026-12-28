@@ -1,4 +1,13 @@
 import { Landmark, TrendingUp } from 'lucide-react';
+import { Avatar, AvatarFallback, AvatarImage } from '@prediction-club/ui';
+import clubAvatarPaths from '@/lib/club-avatar-paths.json';
+
+const avatarPaths: Readonly<Record<string, string>> = clubAvatarPaths;
+
+export function clubAvatarUrl(slug: string) {
+  const path = avatarPaths[slug];
+  return typeof path === 'string' ? `https://pbs.twimg.com/profile_images/${path}` : null;
+}
 
 // Use the wordmark beside the icon. Keep the original name for emoji-only clubs.
 export function clubDisplayName(name: string) {
@@ -28,7 +37,8 @@ function Football() {
   );
 }
 
-export function ClubIcon({ name }: { name: string }) {
+export function ClubIcon({ name, slug }: { name: string; slug: string }) {
+  const avatarUrl = clubAvatarUrl(slug);
   const words = clubDisplayName(name).split(/\s+/);
   const initials = [words[0], words.at(-1)]
     .slice(0, words.length)
@@ -44,11 +54,13 @@ export function ClubIcon({ name }: { name: string }) {
         : null;
 
   return (
-    <span
-      aria-hidden
-      className="grid h-[46px] w-[46px] shrink-0 place-items-center rounded-lg bg-brand-soft text-lg font-bold tracking-tighter text-brand"
-    >
-      {Icon ? <Icon size={26} strokeWidth={1.7} /> : initials}
-    </span>
+    <Avatar key={slug} aria-hidden className="h-[46px] w-[46px] rounded-lg">
+      {avatarUrl && (
+        <AvatarImage src={avatarUrl} referrerPolicy="no-referrer" alt="" className="object-cover" />
+      )}
+      <AvatarFallback className="rounded-lg bg-brand-soft text-lg font-bold tracking-tighter text-brand">
+        {Icon ? <Icon size={26} strokeWidth={1.7} /> : initials}
+      </AvatarFallback>
+    </Avatar>
   );
 }

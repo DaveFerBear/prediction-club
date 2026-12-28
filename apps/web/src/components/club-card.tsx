@@ -50,7 +50,7 @@ export function ClubCard({ club }: { club: ClubListItem }) {
       className="group flex h-full flex-col rounded-lg border bg-muted p-4 transition-colors hover:border-brand/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
     >
       <div className="flex items-center gap-3">
-        <ClubIcon name={club.name} />
+        <ClubIcon name={club.name} slug={club.slug} />
         <div className="min-w-0">
           <h2 className="line-clamp-2 break-words text-xl font-bold leading-tight tracking-tight">
             {clubDisplayName(club.name)}
