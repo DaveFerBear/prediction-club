@@ -1,6 +1,8 @@
+import Link from 'next/link';
 import { useRef } from 'react';
+import { ArrowRight } from 'lucide-react';
 import type { HomeClubItem } from '@/hooks';
-import { ClubHeroPanel } from '@/components/club/ClubHeroPanel';
+import { ClubIcon, clubDisplayName } from '@/components/club-icon';
 import { PredictionRoundListItem } from '@/components/club/PredictionRoundListItem';
 
 // Start with Daily Sports and center as many complete cards as fit.
@@ -48,17 +50,33 @@ export function FeaturedClubs({ clubs }: { clubs: HomeClubItem[] }) {
       }}
     >
       {featured.map(({ club, pick }) => {
-        const href = '/clubs/' + club.slug;
+        const name = clubDisplayName(club.name);
         return (
           <div
             key={club.id}
             ref={club.slug === 'daily-sports' ? positionFirstPick : undefined}
             className="flex min-w-0 max-w-[396px] shrink-0 grow-0 basis-[calc(100%-2rem)] snap-center select-none px-1.5 first:ml-auto last:mr-auto sm:px-2"
           >
-            <div className="flex w-full min-w-0 flex-col gap-2.5 rounded-xl border bg-card p-3 shadow-paper sm:p-3.5">
-              <ClubHeroPanel club={club} href={href} />
-              <PredictionRoundListItem round={pick} previewHref={href} />
-            </div>
+            <Link
+              href={`/clubs/${club.slug}`}
+              prefetch={false}
+              draggable={false}
+              aria-label={`${name} — view full pick`}
+              className="group flex w-full min-w-0 flex-col gap-2.5 rounded-xl border bg-card p-3 shadow-paper transition-colors hover:border-brand/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:p-3.5"
+            >
+              <div className="flex items-center gap-3">
+                <ClubIcon name={club.name} />
+                <h2 className="min-w-0 flex-1 break-words text-xl leading-[1.18] sm:truncate">
+                  {name}
+                </h2>
+                <ArrowRight
+                  aria-hidden
+                  size={18}
+                  className="shrink-0 text-brand motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5"
+                />
+              </div>
+              <PredictionRoundListItem round={pick} preview />
+            </Link>
           </div>
         );
       })}

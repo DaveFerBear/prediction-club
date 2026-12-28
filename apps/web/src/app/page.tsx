@@ -31,14 +31,11 @@ export default function HomePage() {
               <Link href="/clubs/create">Start a club</Link>
             </Button>
           </div>
-          <p className="mt-[9px] text-[13px] text-muted-foreground">
-            Browse public picks without an account or a wallet.
-          </p>
         </div>
         {isLoading ? (
           <div
             aria-busy="true"
-            className="full-bleed mb-11 mt-3 flex h-[344px] justify-center gap-4 px-5 [@media(max-height:680px)]:h-[324px]"
+            className="full-bleed mb-11 mt-3 flex h-[304px] justify-center gap-4 px-5 [@media(max-height:680px)]:h-[284px]"
           >
             <Skeleton className="w-full max-w-[380px] rounded-xl" />
             <Skeleton className="hidden w-[380px] rounded-xl md:block" />

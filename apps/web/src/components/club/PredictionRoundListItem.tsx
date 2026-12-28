@@ -1,11 +1,10 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { formatUsdAmount } from '@prediction-club/shared';
 import { Badge, cn, Skeleton } from '@prediction-club/ui';
-import { ArrowRight, ArrowUpRight, Check, ChevronDown, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, X } from 'lucide-react';
 import type { PredictionRound } from '@/hooks';
 import type { HomePick } from '@/hooks/use-home-data';
 import { usePolymarketMarketData } from '@/hooks';
@@ -232,18 +231,17 @@ function MarketDetails({
 
 export function PredictionRoundListItem({
   round,
-  previewHref,
-}: { round: PredictionRound; previewHref?: never } | { round: HomePick; previewHref: string }) {
+  preview,
+}: { round: PredictionRound; preview?: false } | { round: HomePick; preview: true }) {
   const { question, answer, explanation } = predictionCopy(round);
   const label = predictionLabel(round);
   const { reasoning, metadata } = commentaryParts(round.commentary);
-  const preview = previewHref !== undefined;
   return (
     <article
       className={cn(
         'rounded-lg border bg-muted [overflow-wrap:anywhere]',
         preview
-          ? 'flex flex-1 flex-col px-3.5 pt-3'
+          ? 'flex-1 px-3.5 py-3'
           : 'px-4 pb-1 pt-[15px] max-[410px]:px-[13px] max-[410px]:pb-0.5 max-[410px]:pt-3'
       )}
     >
@@ -269,7 +267,7 @@ export function PredictionRoundListItem({
       >
         {question}
       </h3>
-      <div className={cn('max-w-prose', preview ? 'mb-2' : 'mb-[13px]')}>
+      <div className={cn('max-w-prose', !preview && 'mb-[13px]')}>
         <p className={cn('text-[15px] font-[650] text-brand', preview && 'sm:truncate')}>
           {answer}
         </p>
@@ -286,15 +284,7 @@ export function PredictionRoundListItem({
           </div>
         )}
       </div>
-      {preview ? (
-        <Link
-          href={previewHref}
-          prefetch={false}
-          className="mt-auto flex min-h-11 items-center justify-between border-t text-[13px] font-semibold hover:text-brand"
-        >
-          See the full pick <ArrowRight aria-hidden size={16} />
-        </Link>
-      ) : (
+      {!preview && (
         <MarketDetails
           round={round}
           metadata={metadata}
