@@ -14,14 +14,25 @@ export type Delivery = Attempt & { prediction: PredictionSubmission; ends: numbe
 export type State = {
   version: 1;
   // Keep the completed cursor separate from an in-flight, fully paginated window.
-  accounts: Record<string, { activated: number; through: number; pending?: number }>;
+  accounts: Record<
+    string,
+    {
+      activated: number;
+      through: number;
+      pending?: number;
+      nextPoll?: number;
+      anchors?: string[];
+    }
+  >;
+  inbox: Post[];
+  feedPauseUntil?: number;
   seen: Record<string, number>;
   calls: Record<string, { predictionId: string; outcome: string; marketId: string; ends: number }>;
   jobs: Job[];
   outbox: Delivery[];
 };
 export function emptyState(): State {
-  return { version: 1, accounts: {}, seen: {}, calls: {}, jobs: [], outbox: [] };
+  return { version: 1, accounts: {}, inbox: [], seen: {}, calls: {}, jobs: [], outbox: [] };
 }
 
 // Only the single poller owns this volume. Persist synchronously before each
@@ -30,7 +41,9 @@ export function openStore(directory: string) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, 'checkpoint.json');
   const state: State = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : emptyState();
+  state.inbox ??= []; // Upgrade existing v1 checkpoints in place.
   if (
+    !Array.isArray(state.inbox) ||
     state.version !== 1 ||
     !state.accounts ||
     !state.seen ||

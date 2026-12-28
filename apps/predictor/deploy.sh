@@ -64,7 +64,7 @@ echo "[predictor] Installed $image on $vm in $zone."
 # Stream only the worker allowlist over SSH. Never put a credential on a command line.
 umask 077
 node --env-file-if-exists=apps/predictor/.env > "$build/worker.env" <<'JS'
-const keys = ['PREDICTOR_CLUBS_JSON', 'PREDICTOR_SERVICE_TOKEN', 'X_BEARER_TOKEN', 'OPENAI_API_KEY'];
+const keys = ['PREDICTOR_CLUBS_JSON', 'PREDICTOR_SERVICE_TOKEN', 'OPENAI_API_KEY'];
 const invalid = keys.filter(k => !process.env[k]?.trim() || /[\r\n]/.test(process.env[k]));
 if (invalid.length) {
   console.error('Missing or multiline settings:', invalid.join(', '), 'Worker left unchanged.');

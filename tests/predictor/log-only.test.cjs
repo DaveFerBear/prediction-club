@@ -5,22 +5,20 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { config } = require('../../apps/predictor/src/config.ts');
 const { runtime } = require('../../apps/predictor/src/runtime.ts');
-const { poll, POLL_MS } = require('../../apps/predictor/src/pipeline.ts');
+const { ingest, processJobs, POLL_MS } = require('../../apps/predictor/src/pipeline.ts');
 const { emptyState } = require('../../apps/predictor/src/state.ts');
 const { POST } = require('../../apps/web/src/app/api/internal/predictions/route.ts');
 
-test('a new X post travels through both agents and the web route, ending at LOGGED', async (t) => {
+test('TeaPaw → both agents → verified author → authenticated web request ends at LOGGED', async (t) => {
   const env = {
     PREDICTOR_WEB_ORIGIN: 'https://web.example',
-    PREDICTOR_CLUBS_JSON: JSON.stringify(
-      require('../../apps/predictor/clubs.example.json').slice(0, 1)
-    ),
-    X_BEARER_TOKEN: 'test-timeline-token',
+    PREDICTOR_CLUBS_JSON: '{"roster":"fan-clubs-1000"}',
     PREDICTOR_SERVICE_TOKEN: 'test-log-only-token-'.repeat(2),
     OPENAI_API_KEY: 'test-research-token',
     NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED: 'true',
   };
   const settings = config(env);
+  settings.clubs = settings.clubs.filter((c) => c.clubSlug === 'kimmonismus-predicts');
   const web = {
     PREDICTOR_CLUBS_JSON: env.PREDICTOR_CLUBS_JSON,
     PREDICTOR_SERVICE_TOKEN_SHA256: createHash('sha256')
@@ -38,8 +36,9 @@ test('a new X post travels through both agents and the web route, ending at LOGG
   }
   const now = Date.now();
   const iso = (offset) => new Date(now + offset).toISOString();
+  const idAt = (offset) => String(BigInt(now + offset - 1288834974657) << 22n);
   const post = {
-    id: '123',
+    id: idAt(-60_000),
     text: 'The device ships tomorrow.',
     author_id: settings.clubs[0].accounts[0].authorId,
     created_at: iso(-60_000),
@@ -89,8 +88,20 @@ test('a new X post travels through both agents and the web route, ending at LOGG
     const auth = new Headers(options.headers).get('authorization');
     const body = options.body ? JSON.parse(options.body) : undefined;
     requests.push([url.hostname, auth]);
-    if (url.hostname === 'api.x.com')
-      return Response.json({ meta: { result_count: 1 }, data: [post] });
+    if (url.hostname === 'www.teapaw.org') {
+      assert.equal(url.pathname, '/kimmonismus/with_replies/rss');
+      const profile = 'https://www.teapaw.org/kimmonismus';
+      const item = (id) => `<item><title>Short…</title><dc:creator>@kimmonismus</dc:creator>
+        <link>${profile}/status/${id}</link><description><![CDATA[<p>${post.text}</p>]]></description></item>`;
+      return new Response(`<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+        <link>${profile}</link>${item(post.id)}${item(idAt(-600_000))}</channel></rss>`);
+    }
+    if (url.hostname === 'api.fxtwitter.com') {
+      assert.equal(url.pathname, '/kimmonismus/status/' + post.id);
+      return Response.json({
+        tweet: { id: post.id, author: { id: post.author_id, screen_name: 'kimmonismus' } },
+      });
+    }
     if (url.hostname === 'gamma-api.polymarket.com') {
       if (url.pathname === '/public-search')
         return Response.json({ events: [{ id: '42', markets: [market] }] });
@@ -151,9 +162,10 @@ test('a new X post travels through both agents and the web route, ending at LOGG
   const deps = runtime(settings, new AbortController().signal, (event, fields) =>
     logs.push({ event, ...fields })
   );
-  await poll(store, { ...deps, now: () => now - POLL_MS });
+  await ingest(store, { ...deps, now: () => now - POLL_MS });
   assert.equal(requests.length, 0);
-  await poll(store, { ...deps, now: () => now });
+  await ingest(store, { ...deps, now: () => now });
+  await processJobs(store, deps);
   assert.deepEqual(models, ['gpt-6.2-sol', 'gpt-6.3-astra']);
   assert.equal(actions[1][0].market.rules, market.description);
   assert.equal(gammaReads, 2);
@@ -162,17 +174,18 @@ test('a new X post travels through both agents and the web route, ending at LOGG
   const logged = logs.filter((l) => l.event === 'predictor.prediction');
   assert.equal(logged.length, 1);
   assert.equal(logged[0].status, 'LOGGED');
-  assert.equal(logged[0].predictionId, 'predictor:elon-predicts:123:234');
+  assert.equal(logged[0].predictionId, 'predictor:kimmonismus-predicts:' + post.id + ':234');
   assert.equal(logged[0].rationale, review.explanation);
   assert.ok(logs.some((l) => l.event === 'submission' && l.kind === 'logged'));
   const credentials = {
-    'api.x.com': 'Bearer ' + env.X_BEARER_TOKEN,
+    'www.teapaw.org': null,
+    'api.fxtwitter.com': null,
     'api.openai.com': 'Bearer ' + env.OPENAI_API_KEY,
     'web.example': 'Bearer ' + env.PREDICTOR_SERVICE_TOKEN,
     'gamma-api.polymarket.com': null,
   };
   for (const [host, header] of requests) assert.equal(header, credentials[host]);
-  for (const key of [env.X_BEARER_TOKEN, env.OPENAI_API_KEY, env.PREDICTOR_SERVICE_TOKEN]) {
+  for (const key of [env.OPENAI_API_KEY, env.PREDICTOR_SERVICE_TOKEN]) {
     assert.ok(!JSON.stringify([logs, store.state]).includes(key));
   }
 });

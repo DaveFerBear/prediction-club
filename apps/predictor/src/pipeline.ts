@@ -6,17 +6,19 @@ import {
   type PredictorClub,
   type PredictorAccount,
   type PredictionSubmission,
-  type SourcePost,
 } from '@prediction-club/shared/predictions';
 import { AgentError, type AgentContext, type Proposal, type Review } from './agents';
 import type { Job, Post, State, Store } from './state';
+import { isCandidate } from './candidates';
+import { FeedError, type FeedRead, type FeedWindow } from './teapaw';
 import type { Receipt } from './submit';
 
 export interface Dependencies {
   clubs: PredictorClub[];
   now(): number;
   log: AgentContext['log'];
-  fetchPosts(account: PredictorAccount, from: string, until: string): Promise<SourcePost[]>;
+  intervals: ReadonlyMap<string, number>;
+  fetchPosts(account: PredictorAccount, window: FeedWindow): Promise<FeedRead>;
   discover(posts: Post[], job: Job, checkpoint: AgentContext['checkpoint']): Promise<Proposal[]>;
   validate(
     proposals: Proposal[],
@@ -80,58 +82,105 @@ function reviewJobs(posts: Post[], proposals: Proposal[]): Job[] {
   }));
 }
 
-async function ingest({ state, save }: Store, deps: Dependencies) {
+const maxReads = 30;
+const scanBudget = POLL_MS - 30_000;
+
+export async function ingest({ state, save }: Store, deps: Dependencies) {
   const now = deps.now();
-  const until = now - 15_000;
-  const accounts = new Map<string, PredictorAccount>();
-  for (const club of deps.clubs)
-    for (const account of club.accounts) accounts.set(account.authorId, account);
+  const accounts = new Map<string, { account: PredictorAccount; clubs: PredictorClub[] }>();
+  for (const club of deps.clubs) {
+    for (const account of club.accounts) {
+      const group = accounts.get(account.authorId) ?? { account, clubs: [] };
+      group.clubs.push(club);
+      accounts.set(account.authorId, group);
+    }
+  }
   for (const [id, expires] of Object.entries(state.seen)) if (expires <= now) delete state.seen[id];
   for (const [key, call] of Object.entries(state.calls))
     if (call.ends <= now) delete state.calls[key];
   for (const id of Object.keys(state.accounts)) if (!accounts.has(id)) delete state.accounts[id];
 
-  const posts: Post[] = [];
-  for (const [id, account] of accounts) {
-    deps.signal.throwIfAborted();
+  // Distribute each frequency independently across five-minute ticks. Missed
+  // polls get first priority after downtime, without a catch-up burst.
+  const slots = new Map<number, number>();
+  const due = [];
+  for (const [id, group] of accounts) {
     const cursor = (state.accounts[id] ??= { activated: now, through: now });
-    if (cursor.pending || until <= cursor.through) continue;
-    const start = Math.max(cursor.activated, cursor.through - minute, now - MAX_SOURCE_AGE_MS);
-    if (cursor.through < now - MAX_SOURCE_AGE_MS)
-      deps.log('expired_window', { authorId: id, from: iso(cursor.through), until: iso(start) });
-    let rows;
+    const interval = (deps.intervals.get(id) ?? 40) * minute;
+    const index = slots.get(interval) ?? 0;
+    slots.set(interval, index + 1);
+    cursor.nextPoll ??= now + ((index % (interval / POLL_MS)) + 1) * POLL_MS;
+    if (cursor.nextPoll <= now)
+      due.push({ ...group, cursor, interval, scheduled: cursor.nextPoll });
+  }
+  due.sort((a, b) => a.scheduled - b.scheduled || a.interval - b.interval);
+  let reads = 0,
+    inputs = 0,
+    filtered = 0;
+  for (const { account, clubs, cursor, interval } of due.slice(0, maxReads)) {
+    deps.signal.throwIfAborted();
+    const start = deps.now();
+    if (start - now >= scanBudget || (state.feedPauseUntil ?? 0) > start) break;
+    const { authorId } = account;
+    const through = cursor.pending ?? cursor.through;
+    const since = Math.max(cursor.activated, start - MAX_SOURCE_AGE_MS);
+    const until = start - 15_000;
+    if (through < since)
+      deps.log('expired_window', { authorId, from: iso(through), until: iso(since) });
+    reads++;
+    let page: FeedRead;
     try {
-      rows = await deps.fetchPosts(account, iso(start), iso(until));
+      page = await deps.fetchPosts(account, {
+        since,
+        through,
+        until,
+        anchors: cursor.anchors ?? [],
+      });
     } catch (error) {
       deps.signal.throwIfAborted();
-      const http =
-        error instanceof Error && /^X timeline HTTP \d{3}$/.test(error.message)
-          ? error.message
-          : 'X read failed';
-      deps.log('source_error', { authorId: id, reason: http });
+      const reason = error instanceof FeedError ? error.message : 'unavailable';
+      if (error instanceof FeedError && error.pauseUntil) state.feedPauseUntil = error.pauseUntil;
+      cursor.nextPoll = now + Math.min(interval, 40 * minute);
+      deps.log('source_error', { authorId, reason, pauseUntil: state.feedPauseUntil });
+      save();
       continue;
     }
-    const clubs = deps.clubs.filter((c) => c.accounts.some((a) => a.authorId === id));
-    for (const post of rows) {
+    // Commit source progress and work together. An agent checkpoint may save
+    // the shared volume at any await, so there must be no unqueued seen IDs.
+    const groups = new Map<string, string[]>();
+    for (const club of clubs) {
+      const guidance = club.guidance ?? '';
+      const targets = groups.get(guidance) ?? [];
+      targets.push(club.clubSlug);
+      groups.set(guidance, targets);
+    }
+    for (const post of page.posts) {
       const key = post.source.postId;
       if (state.seen[key]) continue;
-      state.seen[key] = now + MAX_SOURCE_AGE_MS;
-      // Reuse one analysis only for clubs that share the same interpretive guidance.
-      const groups = new Map<string, string[]>();
-      for (const club of clubs) {
-        const guidance = club.guidance ?? '';
-        const targets = groups.get(guidance) ?? [];
-        targets.push(club.clubSlug);
-        groups.set(guidance, targets);
+      state.seen[key] = start + MAX_SOURCE_AGE_MS;
+      if (!isCandidate(post)) {
+        filtered++;
+        continue;
       }
-      for (const [guidance, targets] of groups)
-        posts.push({ ...post, guidance: guidance || undefined, clubs: targets });
+      for (const [guidance, targets] of groups) {
+        state.inbox.push({ ...post, guidance: guidance || undefined, clubs: targets });
+        inputs++;
+      }
     }
     cursor.pending = until;
+    cursor.anchors = page.anchors;
+    cursor.nextPoll = now + interval;
+    save();
   }
-  state.jobs.push(...batchPosts(posts));
   save();
-  deps.log('scan', { accounts: accounts.size, inputs: posts.length, queued: state.jobs.length });
+  deps.log('scan', {
+    accounts: accounts.size,
+    due: due.length,
+    reads,
+    inputs,
+    filtered,
+    queued: state.inbox.length,
+  });
 }
 
 function decide(state: State, deps: Dependencies, post: Post, proposal: Proposal, review: Review) {
@@ -301,9 +350,9 @@ async function deliver({ state, save }: Store, deps: Dependencies) {
   }
 }
 
-export async function poll(store: Store, deps: Dependencies) {
+export async function processJobs(store: Store, deps: Dependencies) {
   const { state, save } = store;
-  await ingest(store, deps);
+  state.jobs.push(...batchPosts(state.inbox.splice(0)));
   // Fixed waves bound concurrency and cost. Always process previous work first.
   for (let wave = 0; wave < 4; wave++) {
     deps.signal.throwIfAborted();
@@ -316,6 +365,7 @@ export async function poll(store: Store, deps: Dependencies) {
   }
   await deliver(store, deps);
   const busy = new Set(state.jobs.flatMap((j) => j.posts.map((p) => p.source.authorId)));
+  for (const p of state.inbox) busy.add(p.source.authorId);
   for (const d of state.outbox) busy.add(d.prediction.source.authorId);
   for (const [id, cursor] of Object.entries(state.accounts)) {
     if (cursor.pending && !busy.has(id)) {

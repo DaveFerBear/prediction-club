@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { config } from './config';
-import { poll, POLL_MS } from './pipeline';
+import { ingest, processJobs, POLL_MS } from './pipeline';
 import { runtime } from './runtime';
 import { openStore } from './state';
 
@@ -19,16 +19,30 @@ async function run() {
   const store = openStore(settings.stateDir);
   const { signal } = shutdown;
   log('started', {
-    clubs: settings.clubs.map((c) => c.clubSlug),
+    source: 'teapaw',
+    clubs: settings.clubs.length,
+    accounts: settings.intervals.size,
+    held: settings.total - settings.intervals.size,
     intervalMs: POLL_MS,
     logOnly: true,
   });
-  while (!signal.aborted) {
-    const start = Date.now();
-    await poll(store, runtime(settings, signal, log));
-    store.heartbeat();
-    await sleep(Math.max(0, POLL_MS - (Date.now() - start)), undefined, { signal });
+  const deps = runtime(settings, signal, log);
+  async function loop(step: () => Promise<void>) {
+    while (!signal.aborted) {
+      const start = Date.now();
+      await step();
+      await sleep(Math.max(0, POLL_MS - (Date.now() - start)), undefined, { signal });
+    }
   }
+  // One writer per queue and synchronous checkpointing on the same event loop.
+  // An agent waiting on tools must never suspend feed collection.
+  await Promise.all([
+    loop(async () => {
+      await ingest(store, deps);
+      store.heartbeat();
+    }),
+    loop(() => processJobs(store, deps)),
+  ]);
 }
 run().catch((error) => {
   if (shutdown.signal.aborted) return;
