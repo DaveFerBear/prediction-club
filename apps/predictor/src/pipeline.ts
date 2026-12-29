@@ -103,8 +103,8 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
     if (call.ends <= now) delete state.calls[key];
   for (const id of Object.keys(state.accounts)) if (!accounts.has(id)) delete state.accounts[id];
 
-  // Distribute each frequency independently across five-minute ticks. Missed
-  // polls get first priority after downtime, without a catch-up burst.
+  // Distribute each frequency independently across five-minute ticks.
+  // Each account can be polled at most once per scan, including after downtime.
   const slots = new Map<number, number>();
   const due = [];
   for (const [id, group] of accounts) {
@@ -118,7 +118,11 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
     const scheduled = schedule(cursor, minutes, index, now);
     if (scheduled <= now) due.push({ ...group, cursor, minutes, scheduled, dormant });
   }
-  due.sort((a, b) => a.scheduled - b.scheduled || a.minutes - b.minutes);
+  // An older four-hour backlog must not defer a due 20- or 40-minute feed.
+  // Keep regular and daily feeds together in age order so neither can starve.
+  due.sort(
+    (a, b) => Math.min(a.minutes, 240) - Math.min(b.minutes, 240) || a.scheduled - b.scheduled
+  );
   let reads = 0,
     inputs = 0,
     filtered = 0;

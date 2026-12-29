@@ -220,3 +220,25 @@ test('only logged receipts enter the rolling history, atomically with removing t
   ]);
   assert.equal(history.matches.length, 1);
 });
+
+test('a backlog of older routine reads cannot displace due priority accounts', async () => {
+  const { deps, store, scan } = setup([...Array(62).fill(240), 1440, 40, 20, 20]);
+  const visits: string[] = [];
+  deps.fetchPosts = async ({ authorId }) => {
+    visits.push(authorId);
+    return { posts: [], anchors: [] };
+  };
+  await scan(0);
+  for (const [id, cursor] of Object.entries(store.state.accounts)) {
+    cursor.nextPoll = start + (Number(id) < 63 ? 10 : id === '63' ? 5 : 15) * minute;
+  }
+  await scan(15);
+  assert.equal(visits.length, 30);
+  assert.deepEqual(visits.slice(0, 5), ['65', '66', '64', '63', '1']);
+  await scan(20);
+  await scan(25);
+  assert.equal(new Set(visits).size, 66);
+  assert.equal(visits.length, 66);
+  await scan(35);
+  assert.deepEqual(visits.slice(66), ['65', '66']);
+});
