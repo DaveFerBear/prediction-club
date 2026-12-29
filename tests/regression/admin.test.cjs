@@ -17,6 +17,7 @@ const fill = tracksReceipts
   : { orderStatus: 'matched', orderId: hash(11), orderSizeMatched: '2.00' };
 
 async function seedPicks() {
+  await db.user.update({ where: { id: 'visitor' }, data: { role: 'ADMIN' } });
   await db.predictionRound.update({
     where: { id: 'private-round' },
     data: { createdAt: ago(1), commentary: 'sensitive-note' },
@@ -77,14 +78,22 @@ async function overview(query = '') {
 describe('admin overview', () => {
   before(seedPicks);
 
-  test('requires an authenticated, allowlisted system user', async () => {
-    delete process.env.ADMIN_USER_IDS;
-    assert.equal((await GET(request('admin'))).status, 403);
-    process.env.ADMIN_USER_IDS = 'admin-extra, visitor , deleted';
-    for (const user of [null, 'admin', 'visitor']) {
-      const { data } = await (await session.GET(request(user))).json();
-      assert.equal(data.isSystemAdmin, user === 'visitor');
-    }
+  test('checks the current user role on every request with the same session cookie', async () => {
+    const req = request('member');
+    const role = async () => (await (await session.GET(req)).json()).data.user.role;
+    assert.equal(await role(), 'USER');
+    assert.equal((await GET(req)).status, 403);
+    await db.user.update({ where: { id: 'member' }, data: { role: 'ADMIN' } });
+    assert.equal(await role(), 'ADMIN');
+    assert.equal((await GET(req)).status, 200);
+    await db.user.update({ where: { id: 'member' }, data: { role: 'USER' } });
+    assert.equal(await role(), 'USER');
+    assert.equal((await GET(req)).status, 403);
+  });
+
+  test('keeps system access separate from club administration', async () => {
+    const clubAdmin = await (await session.GET(request('admin'))).json();
+    assert.equal(clubAdmin.data.user.role, 'USER');
     for (const [user, status] of [
       [null, 401],
       ['deleted', 401],
@@ -166,7 +175,6 @@ describe('admin overview', () => {
   });
 
   test('filters and paginates without truncating chart or totals', async () => {
-    process.env.ADMIN_USER_IDS = 'visitor';
     const first = await overview('?filter=all');
     const last = await overview('?page=99');
     assert.equal(first.recent.total, 12);

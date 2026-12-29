@@ -1,8 +1,9 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { request } = require('./fixtures.cjs');
+const { db, request } = require('./fixtures.cjs');
 const { POST } = require('@/app/api/auth/turnkey/login/route');
+const { getOrCreateUserFromTurnkeyIdentity } = require('@/lib/auth');
 const { verifyGoogleIdentity } = require('@/lib/turnkey-auth');
 const { generateKeyPair, SignJWT } = require('jose');
 
@@ -15,6 +16,24 @@ test('sign-in never issues sessions for a supplied identity or unsigned Google c
     assert.ok([400, 401].includes(response.status));
     assert.equal(response.headers.has('set-cookie'), false);
   }
+});
+
+test('sign-in cannot assign roles and preserves the stored role during identity updates', async () => {
+  const response = await POST(request(null, 'POST', { oidcToken: 'x.y.z', role: 'ADMIN' }));
+  assert.equal(response.status, 400);
+  assert.equal(response.headers.has('set-cookie'), false);
+
+  const identity = { turnkeySubOrgId: 'org-new', turnkeyEndUserId: 'end-new' };
+  const user = await getOrCreateUserFromTurnkeyIdentity(identity);
+  assert.equal(user.role, 'USER');
+  await db.user.update({ where: { id: user.id }, data: { role: 'ADMIN' } });
+  const updated = await getOrCreateUserFromTurnkeyIdentity({
+    ...identity,
+    email: 'new@example.org',
+  });
+  assert.equal(updated.id, user.id);
+  assert.equal(updated.email, 'new@example.org');
+  assert.equal(updated.role, 'ADMIN');
 });
 
 test('Google identity requires issuer, audience, expiry, verified email and the signing nonce', async () => {

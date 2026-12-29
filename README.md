@@ -161,18 +161,31 @@ yarn db:generate
 ## System overview
 
 The read-only [admin dashboard](https://0x1.club/admin) covers public and private clubs.
-Sign in, open [the session response](https://0x1.club/api/auth/session), and copy your
-`data.user.id`. Set `ADMIN_USER_IDS` on the web server to that ID or a comma-separated
-list of trusted user IDs. An empty list denies everyone. Club administrators have no
-system access by default. After deployment, authorized users can open **System overview**
-from the account menu.
+It requires `User.role = ADMIN`. The user role migration sets every existing account
+to `USER` and gives new accounts the same default. Club roles (`ClubMember.role`)
+are independent. Managing a club grants no system access.
+
+Apply the migration before deploying the updated app. To grant access, confirm the
+intended account's ID (`data.user.id` in its signed-in
+[session response](https://0x1.club/api/auth/session)). Replace the placeholder
+and run this in the database console.
+
+```sql
+UPDATE "User" SET "role" = 'ADMIN', "updatedAt" = CURRENT_TIMESTAMP
+WHERE "id" = 'REPLACE_WITH_USER_ID'
+RETURNING "id", "role";
+```
+
+Check that the statement returned the intended account. Set the role back to
+`USER` to revoke access. The server checks the current role on each request.
+Refresh the page to update the **System overview** link in the account menu.
 
 The dashboard refreshes every 30 seconds and uses existing club records. The selected
 period includes picks created during that time. A pick counts as placed once at least
 one member order fills. Position size sums member entry costs including fees, with
 pending reservations shown separately. Realized P&L includes settled member orders
 for those picks. The current snapshot includes older open positions and pending
-orders across all clubs. The dashboard requires no additional migration.
+orders across all clubs.
 
 ## Local Development Setup
 

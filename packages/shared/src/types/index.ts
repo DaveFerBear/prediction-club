@@ -6,8 +6,11 @@
 // User Types
 // ============================================================================
 
+export type UserRole = 'USER' | 'ADMIN';
+
 export interface User {
   id: string;
+  role: UserRole;
   email: string | null;
   walletAddress: string;
   createdAt: Date;

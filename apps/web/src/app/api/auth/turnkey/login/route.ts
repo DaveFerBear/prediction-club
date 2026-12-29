@@ -24,6 +24,7 @@ export async function POST(request: NextRequest) {
     const response = apiResponse({
       user: {
         id: user.id,
+        role: user.role,
         email: user.email,
         walletAddress: user.walletAddress,
         turnkeySubOrgId: user.turnkeySubOrgId,

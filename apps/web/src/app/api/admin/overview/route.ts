@@ -9,7 +9,6 @@ import {
   validationError,
 } from '@/lib/api';
 import { getCurrentUser } from '@/lib/auth';
-import { isSystemAdmin } from '@/lib/system-admin';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,7 +22,7 @@ export async function GET(request: NextRequest) {
   try {
     const user = await getCurrentUser(request);
     if (!user) return unauthorizedError();
-    if (!isSystemAdmin(user.id)) return forbiddenError();
+    if (user.role !== 'ADMIN') return forbiddenError();
 
     const query = querySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
     if (!query.success) return validationError('Invalid overview filters.');

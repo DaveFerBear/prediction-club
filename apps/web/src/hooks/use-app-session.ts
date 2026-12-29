@@ -1,9 +1,10 @@
 import { createContext, useContext } from 'react';
 import useSWR from 'swr';
-import type { ApiResponse } from '@prediction-club/shared';
+import type { ApiResponse, UserRole } from '@prediction-club/shared';
 
 type SessionUser = {
   id: string;
+  role: UserRole;
   email: string | null;
   walletAddress: string;
   turnkeySubOrgId: string | null;
@@ -13,7 +14,6 @@ type SessionUser = {
 type SessionPayload = {
   authenticated: boolean;
   user: SessionUser | null;
-  isSystemAdmin: boolean;
 };
 
 async function fetchSession(url: string): Promise<ApiResponse<SessionPayload>> {
@@ -40,7 +40,7 @@ export function useSessionQuery() {
   return {
     authenticated,
     user,
-    isSystemAdmin: authenticated && data?.data?.isSystemAdmin === true,
+    isSystemAdmin: user?.role === 'ADMIN',
     isLoading,
     error,
     refreshSession: mutate,
