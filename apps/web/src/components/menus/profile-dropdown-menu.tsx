@@ -14,7 +14,7 @@ import { UserAvatar } from '@/components/user-avatar';
 
 export function ProfileDropdownMenu() {
   const { fetch } = useApi();
-  const { user, refreshSession } = useAppSession();
+  const { user, isSystemAdmin, refreshSession } = useAppSession();
   if (!user) return null;
 
   const handleSignOut = async () => {
@@ -52,6 +52,11 @@ export function ProfileDropdownMenu() {
         <DropdownMenuItem asChild>
           <Link href="/clubs/create">Start a club</Link>
         </DropdownMenuItem>
+        {isSystemAdmin && (
+          <DropdownMenuItem asChild>
+            <Link href="/admin">System overview</Link>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void handleSignOut()}>Sign out</DropdownMenuItem>
       </DropdownMenuContent>

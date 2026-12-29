@@ -158,6 +158,22 @@ yarn db:migrate
 yarn db:generate
 ```
 
+## System overview
+
+The read-only [admin dashboard](https://0x1.club/admin) covers public and private clubs.
+Sign in, open [the session response](https://0x1.club/api/auth/session), and copy your
+`data.user.id`. Set `ADMIN_USER_IDS` on the web server to that ID or a comma-separated
+list of trusted user IDs. An empty list denies everyone. Club administrators have no
+system access by default. After deployment, authorized users can open **System overview**
+from the account menu.
+
+The dashboard refreshes every 30 seconds and uses existing club records. The selected
+period includes picks created during that time. A pick counts as placed once at least
+one member order fills. Position size sums member entry costs including fees, with
+pending reservations shown separately. Realized P&L includes settled member orders
+for those picks. The current snapshot includes older open positions and pending
+orders across all clubs. The dashboard requires no additional migration.
+
 ## Local Development Setup
 
 ### 1. Clone and Install

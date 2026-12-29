@@ -13,6 +13,7 @@ type SessionUser = {
 type SessionPayload = {
   authenticated: boolean;
   user: SessionUser | null;
+  isSystemAdmin: boolean;
 };
 
 async function fetchSession(url: string): Promise<ApiResponse<SessionPayload>> {
@@ -39,6 +40,7 @@ export function useSessionQuery() {
   return {
     authenticated,
     user,
+    isSystemAdmin: authenticated && data?.data?.isSystemAdmin === true,
     isLoading,
     error,
     refreshSession: mutate,
