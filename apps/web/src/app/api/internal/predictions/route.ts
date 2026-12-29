@@ -1,4 +1,6 @@
+import { prisma } from '@prediction-club/db';
 import {
+  isXAccountRoster,
   loadClubs,
   marketSnapshot,
   MAX_SOURCE_AGE_MS,
@@ -16,6 +18,21 @@ import {
 } from '@/lib/api';
 import { predictorAuth, readPredictionBody } from '@/lib/internal-predictions';
 
+async function authorizedAuthor(clubSlug: string, authorId: string) {
+  const raw = process.env.PREDICTOR_CLUBS_JSON;
+  if (isXAccountRoster(raw)) {
+    // Check the current relationship even if the worker is using an older poll schedule.
+    const account = await prisma.xAccount.findUnique({
+      where: { authorId, status: { in: ['ACTIVE', 'DORMANT'] }, club: { slug: clubSlug } },
+      select: { handle: true },
+    });
+    return account && { handle: account.handle, matching: 'standard' as const };
+  }
+  const club = loadClubs(raw).find((entry) => entry.clubSlug === clubSlug);
+  const account = club?.accounts.find((entry) => entry.authorId === authorId);
+  return club && account && { handle: account.handle, matching: club.matching };
+}
+
 // Log only. This endpoint never creates a round or reserves funds, even when trading is enabled.
 export async function POST(request: Request) {
   const auth = predictorAuth(request.headers.get('authorization'));
@@ -29,18 +46,16 @@ export async function POST(request: Request) {
   const prediction = parsed.data;
   const { clubSlug, source, marketId, outcome, matchKind } = prediction;
 
-  let clubs;
+  let author;
   try {
-    clubs = loadClubs(process.env.PREDICTOR_CLUBS_JSON);
+    author = await authorizedAuthor(clubSlug, source.authorId);
   } catch {
     return apiError('PREDICTOR_UNAVAILABLE', 'The Predictor club roster is unavailable.', 503);
   }
-  const club = clubs.find((entry) => entry.clubSlug === clubSlug);
-  const author = club?.accounts.find((account) => account.authorId === source.authorId);
-  if (!club || !author || author.handle.toLowerCase() !== source.handle.toLowerCase()) {
+  if (!author || author.handle.toLowerCase() !== source.handle.toLowerCase()) {
     return forbiddenError('The club or source account is not authorized.');
   }
-  if (club.matching === 'strict' && matchKind !== 'direct') {
+  if (author.matching === 'strict' && matchKind !== 'direct') {
     return apiError('MATCH_POLICY', 'This club requires a direct match.', 422);
   }
   const age = Date.now() - Date.parse(source.postedAt);

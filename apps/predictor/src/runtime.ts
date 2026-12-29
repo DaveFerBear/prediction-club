@@ -12,7 +12,7 @@ export function runtime(
   log: AgentContext['log']
 ): Dependencies {
   const tools = marketTools(signal);
-  const read = createReader(signal);
+  const read = createReader(signal, log);
   const submit = createSubmitter(settings.webOrigin, settings.serviceToken, signal);
   function context(saved: unknown, checkpoint: AgentContext['checkpoint']): AgentContext {
     return { ...tools, apiKey: settings.apiKey, saved, checkpoint, log, signal };
@@ -21,8 +21,15 @@ export function runtime(
     signal,
     log,
     now: Date.now,
-    clubs: settings.clubs,
-    intervals: settings.intervals,
+    get clubs() {
+      return settings.clubs;
+    },
+    get intervals() {
+      return settings.intervals;
+    },
+    get pollOverrides() {
+      return settings.pollOverrides;
+    },
     fetchPosts: (account, window) => readTimeline(account, window, read, log),
     discover: (posts, job, checkpoint) => discover(posts, context(job.saved, checkpoint)),
     validate: (proposals, posts, job, checkpoint) =>

@@ -17,6 +17,7 @@
     "db:migrate:dev": "yarn workspace @prediction-club/db migrate:dev",
     "db:push:unsafe": "yarn workspace @prediction-club/db push:unsafe",
     "db:seed": "yarn workspace @prediction-club/db seed",
+    "db:seed:x-accounts": "yarn workspace @prediction-club/db seed:x-accounts",
     "db:studio": "yarn workspace @prediction-club/db studio",
     "typecheck": "yarn workspaces run typecheck",
     "chainworker:dev": "yarn workspace @prediction-club/chainworker dev",

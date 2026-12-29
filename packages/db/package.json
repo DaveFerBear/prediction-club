@@ -13,6 +13,7 @@
     "migrate:create:live": "node scripts/create-live-migration.js",
     "push:unsafe": "node scripts/guard-prisma.js db-push && prisma db push",
     "seed": "tsx src/seed.ts",
+    "seed:x-accounts": "node --env-file-if-exists=.env --import tsx scripts/seed-x-accounts.ts",
     "studio": "prisma studio",
     "lint": "eslint src/",
     "typecheck": "tsc --noEmit"

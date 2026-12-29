@@ -100,13 +100,15 @@ env_args=(--env-file "$settings" -e PREDICTOR_WEB_ORIGIN=https://0x1.club -e PRE
 docker run --rm "${env_args[@]}" "$1" node --import tsx -e '
   const { config } = require("./src/config.ts");
   const { createSubmitter, rosterProbe } = require("./src/submit.ts");
+  const { loadInitialRoster } = require("./src/roster.ts");
   const c = config(process.env);
-  createSubmitter(c.webOrigin, c.serviceToken, AbortSignal.timeout(20000))(rosterProbe(c.clubs)).then(result => {
+  const signal = AbortSignal.timeout(30000);
+  loadInitialRoster(c, signal).then(() => createSubmitter(c.webOrigin, c.serviceToken, signal)(rosterProbe(c.clubs))).then(result => {
     if (result.kind !== "skip" || result.reason !== "STALE_SOURCE") {
       console.error("Web endpoint rejected preflight:", result.reason);
       process.exit(1);
     }
-  });
+  }).catch(() => { console.error("Predictor roster preflight failed."); process.exit(1); });
 '
 candidate="$(docker create --restart unless-stopped --init --stop-timeout 60 \
   --cpus 1 --memory 512m --pids-limit 100 --log-driver json-file \

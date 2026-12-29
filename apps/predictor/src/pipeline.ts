@@ -10,6 +10,7 @@ import {
 import { AgentError, type AgentContext, type Proposal, type Review } from './agents';
 import type { Job, Post, State, Store } from './state';
 import { isCandidate } from './candidates';
+import { POLL_MS, recordLogged, schedule } from './poll-schedule';
 import { FeedError, type FeedRead, type FeedWindow } from './teapaw';
 import type { Receipt } from './submit';
 
@@ -18,6 +19,7 @@ export interface Dependencies {
   now(): number;
   log: AgentContext['log'];
   intervals: ReadonlyMap<string, number>;
+  pollOverrides?: ReadonlySet<string>;
   fetchPosts(account: PredictorAccount, window: FeedWindow): Promise<FeedRead>;
   discover(posts: Post[], job: Job, checkpoint: AgentContext['checkpoint']): Promise<Proposal[]>;
   validate(
@@ -31,7 +33,7 @@ export interface Dependencies {
 }
 
 const minute = 60_000;
-export const POLL_MS = 5 * minute;
+export { POLL_MS };
 const iso = (time: number) => new Date(time).toISOString();
 
 function defer(item: { failures?: number; retryAfter?: number }, now: number) {
@@ -90,6 +92,7 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
   const accounts = new Map<string, { account: PredictorAccount; clubs: PredictorClub[] }>();
   for (const club of deps.clubs) {
     for (const account of club.accounts) {
+      if (!deps.intervals.get(account.authorId)) continue;
       const group = accounts.get(account.authorId) ?? { account, clubs: [] };
       group.clubs.push(club);
       accounts.set(account.authorId, group);
@@ -106,18 +109,20 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
   const due = [];
   for (const [id, group] of accounts) {
     const cursor = (state.accounts[id] ??= { activated: now, through: now });
-    const interval = (deps.intervals.get(id) ?? 40) * minute;
-    const index = slots.get(interval) ?? 0;
-    slots.set(interval, index + 1);
-    cursor.nextPoll ??= now + ((index % (interval / POLL_MS)) + 1) * POLL_MS;
-    if (cursor.nextPoll <= now)
-      due.push({ ...group, cursor, interval, scheduled: cursor.nextPoll });
+    const configured = deps.intervals.get(id)!;
+    const dormant = configured === 1440 && !deps.pollOverrides?.has(id);
+    if (!dormant) delete cursor.reactivated;
+    const minutes = cursor.reactivated ? 240 : configured;
+    const index = slots.get(minutes) ?? 0;
+    slots.set(minutes, index + 1);
+    const scheduled = schedule(cursor, minutes, index, now);
+    if (scheduled <= now) due.push({ ...group, cursor, minutes, scheduled, dormant });
   }
-  due.sort((a, b) => a.scheduled - b.scheduled || a.interval - b.interval);
+  due.sort((a, b) => a.scheduled - b.scheduled || a.minutes - b.minutes);
   let reads = 0,
     inputs = 0,
     filtered = 0;
-  for (const { account, clubs, cursor, interval } of due.slice(0, maxReads)) {
+  for (const { account, clubs, cursor, minutes, dormant } of due.slice(0, maxReads)) {
     deps.signal.throwIfAborted();
     const start = deps.now();
     if (start - now >= scanBudget || (state.feedPauseUntil ?? 0) > start) break;
@@ -140,7 +145,7 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
       deps.signal.throwIfAborted();
       const reason = error instanceof FeedError ? error.message : 'unavailable';
       if (error instanceof FeedError && error.pauseUntil) state.feedPauseUntil = error.pauseUntil;
-      cursor.nextPoll = now + Math.min(interval, 40 * minute);
+      cursor.retryAfter = now + Math.min(minutes, 40) * minute;
       deps.log('source_error', { authorId, reason, pauseUntil: state.feedPauseUntil });
       save();
       continue;
@@ -169,11 +174,13 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
     }
     cursor.pending = until;
     cursor.anchors = page.anchors;
+    delete cursor.retryAfter;
     // Profiles with only old posts start on a daily reactivation check.
     // New authored activity moves them to the regular four-hour cadence.
-    const activeAgain = interval === 1440 * minute && page.posts.length > 0;
-    cursor.nextPoll = now + (activeAgain ? 240 * minute : interval);
+    if (dormant && page.posts.length > 0) cursor.reactivated = true;
+    cursor.nextPoll = now + (cursor.reactivated ? 240 : minutes) * minute;
     save();
+    deps.log('source_polled', { authorId, minutes, tick: now, nextPoll: cursor.nextPoll });
   }
   save();
   deps.log('scan', {
@@ -346,6 +353,8 @@ async function deliver({ state, save }: Store, deps: Dependencies) {
         for (const [key, call] of Object.entries(state.calls)) {
           if (call.predictionId === id) delete state.calls[key];
         }
+      } else if (state.priority) {
+        recordLogged(state.priority, prediction, now);
       }
       state.outbox.splice(state.outbox.indexOf(entry), 1);
     }

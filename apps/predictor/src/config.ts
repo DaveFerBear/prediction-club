@@ -1,4 +1,8 @@
-import { loadRoster } from '@prediction-club/shared/predictions';
+import {
+  isXAccountRoster,
+  loadRoster,
+  type PredictorClub,
+} from '@prediction-club/shared/predictions';
 import { submissionUrl } from './submit';
 
 export function config(env: NodeJS.ProcessEnv) {
@@ -7,14 +11,22 @@ export function config(env: NodeJS.ProcessEnv) {
     if (!value) throw new Error('Missing ' + key);
     return value;
   };
-  const { clubs, intervals, total } = loadRoster(required('PREDICTOR_CLUBS_JSON'));
-  if (!clubs.length) throw new Error('Missing Predictor club roster');
+  const raw = required('PREDICTOR_CLUBS_JSON');
+  const databaseRoster = isXAccountRoster(raw);
+  const { clubs, intervals, total } = databaseRoster
+    ? { clubs: [] as PredictorClub[], intervals: new Map<string, number>(), total: 0 }
+    : loadRoster(raw);
+  if (!databaseRoster && !clubs.length) throw new Error('Missing Predictor club roster');
+  const serviceToken = required('PREDICTOR_SERVICE_TOKEN');
+  if (!/^[!-~]{32,512}$/.test(serviceToken)) throw new Error('Invalid submission credential');
   return {
+    databaseRoster,
+    pollOverrides: new Set<string>(),
     clubs,
     intervals,
     total,
     webOrigin: submissionUrl(required('PREDICTOR_WEB_ORIGIN')).origin,
-    serviceToken: required('PREDICTOR_SERVICE_TOKEN'),
+    serviceToken,
     apiKey: required('OPENAI_API_KEY'),
     stateDir: env.PREDICTOR_STATE_DIR || '.cache/predictor',
   };

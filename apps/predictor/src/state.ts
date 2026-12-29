@@ -11,8 +11,15 @@ export type Job = Attempt & { posts: Post[]; saved?: unknown } & (
   );
 export type Delivery = Attempt & { prediction: PredictionSubmission; ends: number };
 
+export type PriorityHistory = {
+  matches: { authorId: string; marketId: string; postedAt: number }[];
+  startedAt?: number;
+  lastSync?: number;
+};
+
 export type State = {
   version: 1;
+  priority?: PriorityHistory;
   // Keep the completed cursor separate from an in-flight, fully paginated window.
   accounts: Record<
     string,
@@ -21,6 +28,9 @@ export type State = {
       through: number;
       pending?: number;
       nextPoll?: number;
+      pollMinutes?: number;
+      retryAfter?: number;
+      reactivated?: true;
       anchors?: string[];
     }
   >;
@@ -46,6 +56,7 @@ export function openStore(directory: string) {
     !Array.isArray(state.inbox) ||
     state.version !== 1 ||
     !state.accounts ||
+    (state.priority !== undefined && !Array.isArray(state.priority.matches)) ||
     !state.seen ||
     !state.calls ||
     !Array.isArray(state.jobs) ||

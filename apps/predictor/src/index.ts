@@ -3,6 +3,7 @@ import { config } from './config';
 import { ingest, processJobs, POLL_MS } from './pipeline';
 import { runtime } from './runtime';
 import { openStore } from './state';
+import { startRoster } from './roster';
 
 function log(event: string, fields: Record<string, unknown> = {}) {
   process.stdout.write(
@@ -18,6 +19,7 @@ async function run() {
   const settings = config(process.env);
   const store = openStore(settings.stateDir);
   const { signal } = shutdown;
+  const refreshRoster = await startRoster(settings, store, signal, log);
   log('started', {
     source: 'teapaw',
     clubs: settings.clubs.length,
@@ -25,13 +27,15 @@ async function run() {
     held: settings.total - settings.intervals.size,
     intervalMs: POLL_MS,
     logOnly: true,
+    databaseRoster: settings.databaseRoster,
   });
   const feed = runtime(settings, signal, log);
   async function loop(step: () => Promise<void>) {
     while (!signal.aborted) {
       const start = Date.now();
       await step();
-      await sleep(Math.max(0, POLL_MS - (Date.now() - start)), undefined, { signal });
+      const due = start + POLL_MS;
+      while (Date.now() < due) await sleep(due - Date.now(), undefined, { signal });
     }
   }
   // One writer per queue and synchronous checkpointing on the same event loop.
@@ -39,6 +43,8 @@ async function run() {
   await Promise.all([
     loop(async () => {
       await ingest(store, feed);
+      // Keep roster network latency out of the clock used to schedule the next read.
+      await refreshRoster();
       store.heartbeat();
     }),
     // Only the feed reader keeps its rate limiter across scans. Refresh Gamma caches each poll.

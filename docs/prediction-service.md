@@ -1,6 +1,6 @@
 # Predictor
 
-**Log-only implementation.** Predictor reads public X posts from TeaPaw RSS with HTML recovery, uses the OpenAI Agents API to match forecasts to Polymarket and submits approved interpretations to the web application. Web validates each submission and writes a structured log. The endpoint has no database, wallet or trading calls. Enabling web orders or running Chainworker in full mode cannot turn these submissions into trades.
+**Log-only implementation.** Predictor reads public X posts from TeaPaw RSS with HTML recovery, uses the OpenAI Agents API to match forecasts to Polymarket and submits approved interpretations to the web application. Web validates each submission and writes a structured log. In database roster mode the submission endpoint reads the current X account authorization. It never writes prediction rounds or calls a wallet or trading service. Enabling web orders or running Chainworker in full mode cannot turn these submissions into trades.
 
 ```text
 TeaPaw feeds → Predictor → POST /api/internal/predictions → web log
@@ -27,24 +27,56 @@ To run against live sources, provide the settings below through the two services
 | `OPENAI_API_KEY` | Predictor | Agents API access to GPT-6.2 Sol and GPT-6.3 Astra. |
 | `PREDICTOR_STATE_DIR` | Predictor | Defaults to `.cache/predictor` under the working directory. Compose mounts a persistent volume at `/var/lib/predictor`. |
 
-### Select the roster
+### Set up the dynamic roster
 
-For the 1,000-account fan club roster, set this literal value on web and Predictor. Redeploy the web code with the updated shared package before starting the worker. Existing five-account JSON remains a five-account override.
+The [XAccount migration](../packages/db/prisma/migrations/20261229182000_x_account/migration.sql) adds one table and its status enum. The [import](../packages/db/scripts/x-account-seed.ts) uses the bundled author IDs, [historical rates](../packages/db/scripts/x-account-history.tsv) and [initial logged matches](../packages/shared/src/x-account-bootstrap.ts). It requires 986 public clubs with an active admin membership for `predictionclubagent@gmail.com`. It creates no clubs, members or wallets. An identity or club conflict rolls back the import. Reruns leave existing priorities, holds and overrides intact.
+
+Use `yarn db:seed:x-accounts` to preview the initial roster offline. The database owner applies the migration. If other pending migrations are unrelated, the following commands target only this file. Run them from the repo root against the intended `packages/db` datasource. Skip the first block if the migration is already recorded. If the SQL has already succeeded but recording it failed, verify the applied schema and retry only the resolve command.
 
 ```sh
-export PREDICTOR_CLUBS_JSON='{"roster":"fan-clubs-1000"}'
+(
+  cd packages/db &&
+  yarn prisma db execute --file prisma/migrations/20261229182000_x_account/migration.sql &&
+  yarn prisma migrate resolve --applied 20261229182000_x_account
+)
 ```
 
-The [shared roster](../packages/shared/src/fan-accounts.ts) contains the Dec 18 roster and pinned X user IDs. A zero interval or missing ID excludes the entry from ingestion and the web allowlist. It schedules 989 authors across 986 destinations. Elon keeps `elon`, the four All-In hosts share `all-in`, and every other active handle uses its lowercase name with internal underscores converted to hyphens and leading or trailing underscores removed. The five protected and six unavailable timelines stay on hold. Review ownership, set the numeric ID as a string and choose an interval before restoring one. No database clubs or memberships are created.
+Then generate the client and import the roster.
 
-| Accounts | Normal interval | Scheduled reads per day |
-| ---: | --- | ---: |
-| 39 priority and high-volume | 40 minutes | 1,404 |
-| 885 other recent | 4 hours | 5,310 |
-| 65 older-only | Daily reactivation check | 65 |
-| **989** | | **6,779** |
+```sh
+yarn db:generate && yarn db:seed:x-accounts --apply
+```
 
-These counts exclude HTML recovery, retries and post verification. Daily checks can miss posts near the 24-hour eligibility boundary. A recent post on a dormant account changes its next check to four hours. Free public feeds have no guaranteed availability, completeness or freshness. Review upstream terms before commercial use.
+In worker logs, `predictor.rss_request` records the start after throttling. A successful `predictor.source_polled` records the X author ID, interval in minutes, and the current and next scheduled poll times in Unix milliseconds. Rate limits, retries, queueing and the order of reads within a scan affect actual request times.
+
+The first import into an empty table should report 1,000 inserts and 986 clubs. Use the selector below on web and Predictor. Deploy web first. The worker preflight requests the roster and verifies an expired submission before replacing the running process.
+
+```sh
+export PREDICTOR_CLUBS_JSON='{"roster":"x-accounts"}'
+```
+
+| Initial accounts | Normal interval | Scheduled reads per day |
+|---:|---|---:|
+| 10 highest velocity | 20 minutes | 720 |
+| 33 other priority | 40 minutes | 1,188 |
+| 881 regular | 4 hours | 5,286 |
+| 65 dormant | Daily reactivation check | 65 |
+| 11 disabled | Off | 0 |
+| **1,000** | | **7,259** |
+
+**Roster updates.** The [internal account endpoint](../apps/web/src/app/api/internal/x-accounts/route.ts) uses the same bearer verification as prediction delivery. Predictor calls `GET /api/internal/x-accounts` at startup, hourly and after priority updates. The response includes total and held counts plus enabled authors, destinations and effective intervals. An invalid initial response stops startup. A later refresh failure preserves the last valid roster and retries next tick. Web verifies the current database binding on every submission. Directory search uses enabled accounts and public clubs. Multiple authors can share one club, as with the four All-In hosts.
+
+**Ranking.** Predictor records only successful log receipts in its existing checkpoint, retaining the first source timestamp per author and Polymarket market ID for 30 days. No tweet text or market details are written into XAccount. The Dec 29 snapshot initializes the checkpoint with 11 receipts. The historical input covers the Sep 19–Dec 18 sample. Two overlapping questions have been removed from the historical counts. Different market IDs for equivalent questions may still count separately. Matches between the frozen snapshot and rollout are outside the initial data.
+
+Every 24 hours the worker sends `PATCH /api/internal/x-accounts` containing timestamps, rolling author counts, latest prediction times and newly active IDs. A feed cooldown or pending job or delivery retries defer the report. Web computes and writes [priorities](../packages/shared/src/x-account-priorities.ts) in one transaction. Reports cannot override manual settings, change club ownership or enable disabled accounts. A successful update is logged as `predictor.priorities_updated`. Check `predictor.priority_update_failed` and `predictor.roster_refresh_failed` on errors.
+
+During the first month, each unobserved day contributes one ninetieth of an author's historical matches. The top ten positive scores get 20 minutes. Ties use historical seven-day resolutions, daily post volume and handle. Other accounts with live matches, at least three historical matches during bootstrap, or at least ten sampled posts per day qualify for 40 minutes. The automatic 40-minute tier is capped at 48 to fit the worker's 30 checks per five-minute scan. A non-null `pollOverrideMinutes` takes precedence for enabled authors. Manual 20- and 40-minute assignments consume those slots first. Keep overrides within the read budget.
+
+Dormant accounts move to four hours on new activity, unless pinned. Disabled accounts stay excluded even if an override exists. Verify ownership and set an author ID, club, valid interval and null hold reason before restoring a disabled author. The five protected and six unavailable accounts in the initial import remain disabled. The counts above exclude HTML recovery, retries and post verification. Daily checks can miss posts near the 24-hour eligibility boundary. Free public feeds have no guaranteed availability, completeness or freshness.
+
+### Static roster compatibility
+
+The previous `{"roster":"fan-clubs-1000"}` selector continues to use the [bundled snapshot](../packages/shared/src/fan-accounts.ts) at 6,779 scheduled checks per day. It does not follow later database holds or overrides. Switching to this selector requires changing both services and reviewing those differences first.
 
 For a smaller trial, both services also accept a custom JSON array like [the five-author example](../apps/predictor/clubs.example.json). Custom rosters poll every 40 minutes. Use `standard` for direct and grounded inferred matches or `strict` for direct matches only. Optional `guidance` supplies context to both agents. Web independently checks the roster and matching policy.
 

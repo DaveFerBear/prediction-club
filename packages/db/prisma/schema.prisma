@@ -61,9 +61,40 @@ model Club {
   clubWallets   ClubWallet[]
   predictionRounds       PredictionRound[]
   ledgerEntries          LedgerEntry[]
+  xAccounts              XAccount[]
 
   @@index([slug])
   @@index([createdByUserId])
+}
+
+enum XAccountStatus {
+  ACTIVE
+  DORMANT
+  DISABLED
+}
+
+// One row per X author. Multiple hosts may contribute to the same club.
+// The migration also enforces case-insensitive handle uniqueness.
+model XAccount {
+  id                    String         @id @default(cuid())
+  authorId              String?        @unique
+  handle                String         @unique
+  clubId                String?
+  club                  Club?          @relation(fields: [clubId], references: [id], onDelete: Restrict)
+  status                XAccountStatus
+  holdReason            String?
+  historicalMatches     Int            @default(0)
+  historicalFastMatches Int            @default(0)
+  postsPerDay           Float          @default(0)
+  predictionVelocity    Float          @default(0)
+  pollMinutes           Int            @default(240)
+  pollOverrideMinutes   Int?
+  lastPredictionAt      DateTime?
+  priorityUpdatedAt     DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  @@index([clubId])
 }
 
 // ============================================================================

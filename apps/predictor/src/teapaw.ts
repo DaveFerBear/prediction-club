@@ -67,13 +67,17 @@ export async function readPublic(url: URL, signal: AbortSignal): Promise<string>
   }
 }
 
-export function createReader(signal: AbortSignal) {
+export function createReader(signal: AbortSignal, log?: Log) {
   // One reader shared across all accounts, fallback pages and scans.
   let next = 0;
   return async (url: URL) => {
     if (next > Date.now()) await sleep(next - Date.now(), undefined, { signal });
     signal.throwIfAborted();
     next = Date.now() + 8_000;
+    // Timestamp the RSS request after the shared throttle. Never log URLs or post text.
+    if (url.pathname.endsWith('/with_replies/rss')) {
+      log?.('rss_request', { handle: url.pathname.split('/')[1] });
+    }
     return readPublic(url, signal);
   };
 }

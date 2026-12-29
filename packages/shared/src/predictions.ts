@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { fanAccounts } from './fan-accounts';
+export * from './x-account-priorities';
 
 export const MAX_SOURCE_AGE_MS = 24 * 60 * 60 * 1000;
 const id = z.string().regex(/^[1-9]\d{0,29}$/);
@@ -56,37 +57,76 @@ function validateClubs(input: unknown): PredictorClub[] {
 // Keep the allowlist in one server-only package, not a 100 KB environment variable.
 // Both the web endpoint and worker still have to opt in to this specific snapshot.
 export const FAN_ROSTER = '{"roster":"fan-clubs-1000"}';
+export const X_ACCOUNT_ROSTER = '{"roster":"x-accounts"}';
 
-function buildFanRoster() {
+export function isXAccountRoster(raw?: string) {
+  try {
+    return !!raw && JSON.stringify(JSON.parse(raw)) === X_ACCOUNT_ROSTER;
+  } catch {
+    return false;
+  }
+}
+
+const allInGuidance =
+  'Attribute a call to its individual author. A host quoting another host does not imply endorsement.';
+
+const rosterResponse = z
+  .object({
+    total: z.number().int().positive(),
+    held: z.number().int().nonnegative(),
+    accounts: z.array(
+      account.extend({
+        clubSlug: slug,
+        minutes: z.union([z.literal(20), z.literal(40), z.literal(240), z.literal(1440)]),
+        override: z.boolean(),
+      })
+    ),
+  })
+  .strict();
+
+// Validate the entire response before replacing a running poller's roster.
+export function parseXAccountRoster(input: unknown) {
+  const { total, held, accounts } = rosterResponse.parse(input);
+  if (held + accounts.length !== total) throw new Error('Invalid X roster size');
   const groups = new Map<string, PredictorClub>();
   const intervals = new Map<string, number>();
+  const pollOverrides = new Set<string>();
+  for (const { clubSlug, authorId, handle, minutes, override } of accounts) {
+    if (intervals.has(authorId)) throw new Error('Duplicate X author');
+    const group: PredictorClub = groups.get(clubSlug) ?? {
+      clubSlug,
+      accounts: [],
+      matching: 'standard',
+      ...(clubSlug === 'all-in' ? { guidance: allInGuidance } : {}),
+    };
+    group.accounts.push({ authorId, handle });
+    groups.set(clubSlug, group);
+    intervals.set(authorId, minutes);
+    if (override) pollOverrides.add(authorId);
+  }
+  return { clubs: validateClubs([...groups.values()]), intervals, pollOverrides, total };
+}
+
+function buildFanRoster() {
   const hosts = new Set(['jason', 'davidsacks', 'chamath', 'friedberg']);
-  for (const [handle, authorId, minutes] of fanAccounts) {
-    if (!authorId || !minutes) continue;
+  const slugs = new Set<string>();
+  const accounts = fanAccounts.flatMap(([handle, authorId, minutes]) => {
+    if (!authorId || !minutes) return [];
     const key = handle.toLowerCase();
     const clubSlug = hosts.has(key)
       ? 'all-in'
       : key === 'elonmusk'
         ? 'elon'
         : key.replace(/_+/g, '-').replace(/^-|-$/g, '');
-    if (intervals.has(authorId) || (groups.has(clubSlug) && !hosts.has(key)))
-      throw new Error('Duplicate fan club identity');
-    const group: PredictorClub = groups.get(clubSlug) ?? {
-      clubSlug,
-      accounts: [],
-      matching: 'standard',
-      ...(hosts.has(key)
-        ? {
-            guidance:
-              'Attribute a call to its individual author. A host quoting another host does not imply endorsement.',
-          }
-        : {}),
-    };
-    group.accounts.push({ authorId, handle });
-    groups.set(clubSlug, group);
-    intervals.set(authorId, minutes);
-  }
-  return { clubs: validateClubs([...groups.values()]), intervals, total: fanAccounts.length };
+    if (!hosts.has(key) && slugs.has(clubSlug)) throw new Error('Duplicate fan club identity');
+    slugs.add(clubSlug);
+    return [{ handle, authorId, minutes, clubSlug, override: false }];
+  });
+  return parseXAccountRoster({
+    accounts,
+    total: fanAccounts.length,
+    held: fanAccounts.length - accounts.length,
+  });
 }
 
 let bundled: ReturnType<typeof buildFanRoster> | undefined;

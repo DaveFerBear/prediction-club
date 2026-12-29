@@ -15,20 +15,23 @@ export function predictorAuth(
 }
 
 // Do not trust Content-Length alone. A request can be chunked or misreport its size.
-export async function readPredictionBody(request: Request): Promise<unknown> {
+export async function readPredictionBody(
+  request: Request,
+  maxBytes = MAX_BODY_BYTES
+): Promise<unknown> {
   const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (type !== 'application/json' || !request.body) return null;
   const length = request.headers.get('content-length');
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_BODY_BYTES)) return null;
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes)) return null;
 
   const reader = request.body.getReader();
-  const buffer = new Uint8Array(MAX_BODY_BYTES);
+  const buffer = new Uint8Array(maxBytes);
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (size + value.length > MAX_BODY_BYTES) {
+      if (size + value.length > maxBytes) {
         await reader.cancel();
         return null;
       }
