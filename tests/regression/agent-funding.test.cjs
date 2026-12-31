@@ -1,0 +1,598 @@
+'use strict';
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { afterSeed, db, ctx, hash, addr, deposits } = require('./fixtures.cjs');
+const { deriveSafe } = require('@polymarket/builder-relayer-client/dist/builder/derive');
+const { getContractConfig } = require('@polymarket/builder-relayer-client/dist/config');
+const { POLYMARKET_CONTRACTS } = require('@prediction-club/shared/polymarket-contracts');
+const { erc20Abi, keccak256, encodeEventTopics, toHex, decodeFunctionData } = require('viem');
+const { LedgerController } = require('@/controllers/LedgerController');
+const { fundAgentWallet } = require('@/scripts/agents/agent-funding');
+const {
+  AGENT_OWNER_EMAIL,
+  parseFundingFilters,
+  resolveOwnerUser,
+} = require('@/scripts/agents/shared');
+const { reconcileFunding } = require('@/scripts/agents/funding-transfer');
+const { fundingCommand } = require('@/scripts/agents/funding-command');
+const { writeFileSync } = require('node:fs');
+const { getAddress, maxUint256 } = require('viem');
+const owner = addr(10);
+const safe = deriveSafe(owner, getContractConfig(137).SafeContracts.SafeFactory).toLowerCase();
+const sender = addr(25);
+const token = POLYMARKET_CONTRACTS.pUsd;
+const where = { userId_clubId: { userId: 'admin', clubId: ctx.params.slug } };
+const clubId = ctx.params.slug;
+const manual = { scope: 'manual', clubId, clubSlug: clubId };
+const approval = {
+  clubId,
+  creatorId: 'admin',
+  agentUserId: 'admin',
+  safe,
+  scope: 'manual',
+  approvedAt: '2025-01-02T00:00:00Z',
+  approvedBy: 'fixture',
+};
+const policy = (overrides = {}) =>
+  writeFileSync(
+    process.env.AGENT_FUNDING_POLICY_FILE,
+    JSON.stringify({ enabled: true, sender, approvals: [approval], ...overrides }),
+    { mode: 0o600 }
+  );
+beforeEach(async () => {
+  process.env.AGENT_FUNDING_POLICY_FILE = process.env.PGHOST + '/policy.json';
+  process.env.AGENT_FUNDING_ORIGINS_FILE = process.env.PGHOST + '/origins.json';
+  writeFileSync(
+    process.env.AGENT_FUNDING_ORIGINS_FILE,
+    JSON.stringify({ trustedCreatorIds: ['admin'], clubs: [{ clubId, creatorId: 'admin' }] }),
+    { mode: 0o600 }
+  );
+  policy();
+  await db.treasuryTransfer.deleteMany();
+  await db.predictionFundingRequest.deleteMany();
+});
+const pending = async () => (await db.clubWallet.findUniqueOrThrow({ where })).pendingFunding;
+afterSeed(async () => {
+  await db.user.update({ where: { id: 'admin' }, data: { email: AGENT_OWNER_EMAIL } });
+  await db.clubWallet.update({
+    where,
+    data: {
+      polymarketSafeAddress: safe,
+      polymarketApiKeyId: 'fixture',
+      polymarketApiSecret: 'fixture',
+      polymarketApiPassphrase: 'fixture',
+    },
+  });
+});
+
+// All external reads, signing and broadcast are simulated. Use real database
+// locks, persisted checkpoints, receipt parsing and deposit idempotency.
+function fixture(nonce, amount = 4000000n) {
+  const signed = hash(nonce);
+  const txHash = keccak256(signed);
+  const block = { number: 100n, hash: hash(252) };
+  const receipt = {
+    status: 'success',
+    transactionHash: txHash,
+    blockNumber: block.number,
+    blockHash: block.hash,
+    from: sender,
+    to: token,
+    logs: [
+      {
+        address: token,
+        transactionHash: txHash,
+        blockNumber: block.number,
+        blockHash: block.hash,
+        removed: false,
+        topics: encodeEventTopics({
+          abi: erc20Abi,
+          eventName: 'Transfer',
+          args: { from: sender, to: safe },
+        }),
+        data: toHex(amount, { size: 32 }),
+      },
+    ],
+  };
+  const state = {
+    balance: 1000000n,
+    chainId: 137,
+    owners: [owner],
+    threshold: 1n,
+    queued: nonce,
+    nonce,
+    gas: 60000n,
+    maxFee: 100000000000n,
+    success: true,
+    transactions: [],
+    posts: 0,
+    lost: false,
+    finalized: 100n,
+  };
+  const account = {
+    address: sender,
+    signTransaction: async (tx) => {
+      state.transactions.push(tx);
+      return signed;
+    },
+  };
+  const client = {
+    getChainId: async () => state.chainId,
+    readContract: async ({ address, functionName, args }) => {
+      if (functionName === 'allowance') return maxUint256;
+      if (functionName === 'isApprovedForAll') return true;
+      if (functionName === 'getThreshold') return state.threshold;
+      if (functionName === 'getOwners') {
+        assert.equal(address, safe);
+        return state.owners;
+      }
+      assert.equal(address, token);
+      assert.equal(functionName, 'balanceOf');
+      assert.deepEqual(args, [safe]);
+      return state.balance;
+    },
+    simulateContract: async ({ account, address, args }) => {
+      assert.equal(account, sender);
+      assert.equal(address, token);
+      assert.deepEqual(args, [safe, amount]);
+      state.duringQuote?.();
+      return { result: state.success };
+    },
+    estimateContractGas: async () => state.gas,
+    estimateFeesPerGas: async () => ({
+      maxFeePerGas: state.maxFee,
+      maxPriorityFeePerGas: 30000000000n,
+    }),
+    getTransactionCount: async ({ address, blockTag }) => {
+      assert.equal(address, sender);
+      return blockTag === 'pending' ? state.queued : nonce;
+    },
+    getBalance: async () => 1000000000000000000n,
+    getTransaction: async ({ hash }) => ({
+      hash,
+      from: sender,
+      to: token,
+      chainId: 137,
+      nonce: state.nonce,
+      value: 0n,
+      blockHash: block.hash,
+      blockNumber: block.number,
+      input: state.transactions[0].data,
+    }),
+    sendRawTransaction: async ({ serializedTransaction }) => {
+      state.posts++;
+      assert.equal(serializedTransaction, signed);
+      assert.deepEqual(await pending(), {
+        hash: txHash,
+        safe,
+        sender: getAddress(sender),
+        nonce,
+        amount: amount.toString(),
+      });
+      state.balance += amount;
+      if (state.lost) throw new Error('lost broadcast response');
+      return txHash;
+    },
+    waitForTransactionReceipt: async ({ hash, checkReplacement }) => {
+      assert.equal(hash, txHash);
+      assert.equal(checkReplacement, false);
+      return receipt;
+    },
+    getBlock: async ({ blockTag }) =>
+      blockTag === 'finalized' ? { ...block, number: state.finalized } : block,
+  };
+  const execute = { mode: 'execute', account };
+  const run = () => fundAgentWallet(client, manual, execute);
+  const recover = () => reconcileFunding(client);
+  return { state, txHash, receipt, run, recover, client, execute };
+}
+
+test('unsupported or malformed funding filters cannot widen the transfer scope', () => {
+  for (const argv of [
+    ['--dry-run'],
+    ['--agnet=example'],
+    ['--agent'],
+    ['--agent='],
+    ['--agent=one', '--agent=two'],
+  ])
+    assert.throws(() => parseFundingFilters(argv));
+  assert.deepEqual(parseFundingFilters(['--club-slug=example-club']), {
+    'club-slug': 'example-club',
+  });
+});
+
+test('tap refuses the wrong chain, owner, nonce, failed simulation and excessive gas before signing', async () => {
+  for (const patch of [
+    { chainId: 1 },
+    { owners: [addr(50)] },
+    { threshold: 2n },
+    { queued: 9 },
+    { gas: 220000n },
+    { maxFee: 1000000000000n },
+    { success: false },
+  ]) {
+    const { state, run } = fixture(1);
+    Object.assign(state, patch);
+    await assert.rejects(run());
+    assert.deepEqual(state.transactions, []);
+    assert.equal(state.posts, 0);
+    assert.equal(await pending(), null);
+  }
+});
+
+test('a case-insensitive owner lookup cannot silently choose between two accounts', async (t) => {
+  const where = { id: 'visitor' };
+  await db.user.update({ where, data: { email: AGENT_OWNER_EMAIL.toUpperCase() } });
+  t.after(() => db.user.update({ where, data: { email: null } }));
+  await assert.rejects(resolveOwnerUser(db, AGENT_OWNER_EMAIL), /Ambiguous/);
+});
+
+test('a tap gas override may tighten the cap but cannot raise or bypass it', async (t) => {
+  t.after(() => {
+    delete process.env.AGENT_TAP_MAX_GAS_WEI;
+  });
+  const { state, run } = fixture(5);
+  for (const cap of ['0', '1000000000', '50000000000000001', '1e50']) {
+    process.env.AGENT_TAP_MAX_GAS_WEI = cap;
+    await assert.rejects(run());
+  }
+  assert.deepEqual(state.transactions, []);
+  assert.equal(state.posts, 0);
+  assert.equal(await pending(), null);
+});
+
+test('another club with an unresolved tap transaction blocks new signatures for the same sender', async (t) => {
+  const clubId = 'other-tap-wallet';
+  await db.club.create({
+    data: {
+      id: clubId,
+      slug: clubId,
+      name: clubId,
+      clubWallets: {
+        create: {
+          userId: 'admin',
+          turnkeyWalletAddress: addr(87),
+          turnkeyWalletAccountId: 'other',
+          turnkeyDelegatedUserId: 'admin',
+          turnkeyPolicyId: 'other',
+          pendingFunding: { sender, hash: hash(33) },
+        },
+      },
+    },
+  });
+  t.after(() => db.club.delete({ where: { id: clubId } }));
+  const { state, run } = fixture(8);
+  await assert.rejects(run(), /reconciliation/);
+  assert.equal(state.posts, 0);
+  assert.deepEqual(state.transactions, []);
+  assert.equal(await pending(), null);
+});
+
+test('lost broadcast recovery consults the exact finalized transaction before a fresh balance, with one credit', async () => {
+  const { state, txHash, receipt, run, recover } = fixture(2);
+  state.lost = true;
+  await assert.rejects(run(), /lost broadcast response/);
+  assert.equal((await pending()).hash, txHash);
+  state.finalized = 99n;
+  await assert.rejects(recover(), /finalized/);
+  state.finalized = 100n;
+  state.nonce = 3;
+  await assert.rejects(recover(), /finalized/);
+  state.nonce = 2;
+  receipt.to = POLYMARKET_CONTRACTS.usdcE;
+  await assert.rejects(recover(), /finalized/);
+  receipt.to = token;
+  receipt.from = addr(999);
+  await assert.rejects(recover(), /finalized/);
+  receipt.from = sender;
+  receipt.status = 'reverted';
+  await assert.rejects(recover(), /finalized/);
+  receipt.status = 'success';
+  receipt.logs[0].removed = true;
+  await assert.rejects(recover(), /finalized/);
+  receipt.logs[0].removed = false;
+  receipt.logs[0].data = toHex(5000000n, { size: 32 });
+  await assert.rejects(recover(), { code: 'INVALID_RECEIPT' });
+  receipt.logs[0].data = toHex(4000000n, { size: 32 });
+  assert.equal((await pending()).hash, txHash);
+  assert.equal((await deposits(txHash)).length, 0);
+  assert.equal((await recover()).txHash, txHash);
+  assert.equal(await pending(), null);
+  assert.equal((await run()).status, 'SUFFICIENT');
+  assert.equal(state.posts, 1);
+  assert.equal(state.transactions.length, 1);
+  const [tx] = state.transactions;
+  assert.equal(tx.to, token);
+  assert.equal(tx.chainId, 137);
+  assert.equal(tx.nonce, 2);
+  assert.equal(tx.value, 0n);
+  const transfer = decodeFunctionData({ abi: erc20Abi, data: tx.data });
+  assert.equal(transfer.functionName, 'transfer');
+  assert.equal(transfer.args[0].toLowerCase(), safe);
+  assert.equal(transfer.args[1], 4000000n);
+  assert.deepEqual(
+    (await deposits(txHash)).map((e) => [e.asset, e.amount]),
+    [['pUSD', '4000000']]
+  );
+});
+
+test('a crash immediately after deposit posting cannot duplicate a tap transfer or credit', async (t) => {
+  const { state, txHash, run, recover } = fixture(3);
+  const original = LedgerController.recordDeposit;
+  t.mock
+    .method(LedgerController, 'recordDeposit', original)
+    .mock.mockImplementationOnce(async (input) => {
+      await original(input);
+      throw Error('crash');
+    });
+  await assert.rejects(run(), /crash/);
+  assert.equal((await pending()).hash, txHash);
+  policy({ enabled: false });
+  await recover();
+  assert.ok((await db.treasuryTransfer.findUniqueOrThrow({ where: { txHash } })).confirmedAt);
+  assert.equal(state.posts, 1);
+  assert.equal(await pending(), null);
+  assert.equal((await deposits(txHash)).length, 1);
+});
+
+test('parallel funding attempts submit once and cannot race the tap nonce', async () => {
+  const { state, txHash, run } = fixture(4);
+  const outcomes = await Promise.allSettled([run(), run()]);
+  assert.ok(outcomes.some((r) => r.status === 'fulfilled' && r.value.status === 'FUNDED'));
+  for (const r of outcomes)
+    if (r.status === 'rejected') assert.match(r.reason.message, /reconciliation/);
+  assert.equal(state.transactions.length, 1);
+  assert.equal(state.posts, 1);
+  assert.equal((await deposits(txHash)).length, 1);
+  assert.equal(await pending(), null);
+});
+
+test('standalone agent logs omit signed Safe requests and preserve the funding summary', (t) => {
+  const { installAgentLogging, logJsonSummary } = require('@/scripts/agents/shared');
+  const lines = [];
+  for (const method of ['log', 'warn', 'error'])
+    t.mock.method(console, method, (...args) => lines.push(args));
+  installAgentLogging();
+  console.log('Sig: private signature');
+  console.log({ signature: 'signed request' });
+  console.error('request error', { headers: 'sensitive builder headers' });
+  console.warn('[agent:fund] unavailable', new Error('secret'));
+  logJsonSummary('[agent:fund] Summary', { fundedCount: 1 });
+  assert.deepEqual(lines, [
+    ['[agent:fund] unavailable'],
+    ['[agent:fund] Summary\n{\n  "fundedCount": 1\n}'],
+  ]);
+});
+
+test('funding commands default to preview and reject any ambiguous execution scope', () => {
+  assert.equal(fundingCommand([]).mode, 'preview');
+  assert.deepEqual(fundingCommand(['--auto']), { scope: 'auto', mode: 'preview' });
+  assert.deepEqual(fundingCommand(['--auto', '--execute']), { scope: 'auto', mode: 'execute' });
+  assert.deepEqual(fundingCommand(['--reconcile']), { scope: 'reconcile' });
+  for (const args of [
+    ['--execute'],
+    ['--auto', '--agent=foo'],
+    ['--execute', '--reconcile'],
+    ['--auto', '--auto'],
+    ['--auto', '--dry-run', '--execute'],
+    ['--execute', '--agent=foo', '--execute'],
+  ])
+    assert.throws(() => fundingCommand(args));
+});
+
+test('manual and auto scopes, creator, club ID, admin, signing identity and actual wallet are independently required', async (t) => {
+  const { run, state, client, execute } = fixture(60);
+  const request = (patch, op = execute) => fundAgentWallet(client, { ...manual, ...patch }, op);
+  await assert.rejects(request({ scope: 'auto', predictionId: 'invented' }), {
+    code: 'FUNDING_NOT_APPROVED',
+  });
+  await assert.rejects(request({ clubId: 'new-id-same-slug' }), { code: 'FUNDING_NOT_APPROVED' });
+  await assert.rejects(request({}, { ...execute, mode: 'typo' }));
+  await assert.rejects(
+    request({}, { ...execute, account: { ...execute.account, address: addr(999) } })
+  );
+  policy({ approvals: [] });
+  await assert.rejects(run(), { code: 'FUNDING_NOT_APPROVED' });
+  policy({ approvals: [{ ...approval, safe: addr(21) }] });
+  await assert.rejects(run(), /destination/);
+  policy({ approvals: [{ ...approval, agentUserId: 'member' }] });
+  await assert.rejects(run(), /identity/);
+  policy();
+  const setCreator = (createdByUserId) =>
+    db.club.update({ where: { id: clubId }, data: { createdByUserId } });
+  t.after(() => setCreator('admin'));
+  await setCreator('visitor');
+  await assert.rejects(run(), /destination/);
+  await setCreator('admin');
+  const setRole = (role) =>
+    db.clubMember.update({ where: { clubId_userId: { clubId, userId: 'admin' } }, data: { role } });
+  t.after(() => setRole('ADMIN'));
+  await setRole('MEMBER');
+  await assert.rejects(run());
+  await setRole('ADMIN');
+  state.duringQuote = () => policy({ enabled: false });
+  await assert.rejects(run(), { code: 'FUNDING_DISABLED' });
+  assert.deepEqual(state.transactions, []);
+  assert.equal(state.posts, 0);
+  assert.equal(await db.treasuryTransfer.count(), 0);
+});
+
+const {
+  predictionId,
+  marketSnapshot,
+  rulesDigest,
+} = require('@prediction-club/shared/predictions');
+const { enqueuePredictionFunding } = require('@/lib/prediction-funding-intake');
+async function autoFixture(t, nonce) {
+  policy({ approvals: [{ ...approval, scope: 'auto' }] });
+  process.env.NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED = 'true';
+  t.after(() => {
+    delete process.env.NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED;
+  });
+  const now = Date.now();
+  const posted = now - 60_000;
+  const source = {
+    authorId: '42',
+    handle: 'example',
+    postId: String((BigInt(posted) - 1288834974657n) << 22n),
+    postedAt: new Date(posted).toISOString(),
+  };
+  await db.xAccount.upsert({
+    where: { handle: source.handle },
+    update: {},
+    create: { handle: source.handle, authorId: '42', clubId, status: 'ACTIVE' },
+  });
+  const conditionId = hash(531);
+  const market = {
+    id: '17',
+    conditionId,
+    version: 'v1',
+    active: true,
+    closed: false,
+    acceptingOrders: true,
+    question: 'Will it ship today?',
+    description: 'Resolves Yes if it ships by the deadline.',
+    startDate: new Date(posted - 1000).toISOString(),
+    endDate: new Date(now + 3_600_000).toISOString(),
+    outcomes: ['Yes', 'No'],
+    clobTokenIds: ['21', '22'],
+  };
+  const payload = {
+    source,
+    clubSlug: clubId,
+    marketId: '17',
+    outcome: 'Yes',
+    matchKind: 'direct',
+    forecast: 'It ships today.',
+    rationale: 'The forecast matches the deadline.',
+    rulesDigest: rulesDigest(marketSnapshot(market, source.postedAt)),
+  };
+  const id = predictionId(payload);
+  const enqueue = () => enqueuePredictionFunding(clubId, payload, market.endDate);
+  assert.equal(await enqueue(), 'recorded');
+  t.mock.method(global, 'fetch', async (url) => {
+    if (url === 'https://polymarket.com/api/geoblock')
+      return Response.json({ blocked: false, country: 'FR' });
+    if (url === 'https://gamma-api.polymarket.com/markets/17') return Response.json(market);
+    if (url === 'https://clob.polymarket.com/clob-markets/' + conditionId)
+      return Response.json({
+        c: conditionId,
+        v: 'v1',
+        ao: true,
+        t: [
+          { t: '21', o: 'Yes' },
+          { t: '22', o: 'No' },
+        ],
+        fd: { r: 0.03, e: 1, to: true },
+      });
+    assert.equal(url, 'https://clob.polymarket.com/book?token_id=21');
+    return Response.json({ market: conditionId, asset_id: '21', asks: [{ price: 0.5, size: 3 }] });
+  });
+  const data = fixture(nonce, 600_000n);
+  // 1.50 on-chain minus the fixture's 1.00 pending buy = 0.50 available.
+  data.state.balance = 1_500_000n;
+  const intent = { scope: 'auto', clubId, predictionId: id };
+  const processRequest = (mode = data.execute) => fundAgentWallet(data.client, intent, mode);
+  const request = () => db.predictionFundingRequest.findUniqueOrThrow({ where: { id } });
+  return { ...data, id, processRequest, enqueue, request };
+}
+
+test('auto dry run, competing workers and delivery retries produce just the shortfall once', async (t) => {
+  const { id, processRequest, request, enqueue, state, txHash } = await autoFixture(t, 62);
+  const before = await db.predictionRound.count();
+  assert.deepEqual(await processRequest({ mode: 'preview' }), {
+    status: 'PREVIEW',
+    clubId,
+    safeAddress: safe,
+    amount: 600_000n,
+  });
+  assert.equal(state.transactions.length, 0);
+  assert.equal((await request()).processedAt, null);
+  assert.equal(await db.treasuryTransfer.count(), 0);
+  const results = await Promise.all([processRequest(), processRequest()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ['FUNDED', 'PROCESSED']);
+  assert.equal(await enqueue(), 'recorded');
+  assert.equal((await processRequest()).status, 'PROCESSED');
+  assert.equal(state.posts, 1);
+  assert.equal(state.transactions.length, 1);
+  const saved = await db.treasuryTransfer.findUniqueOrThrow({ where: { predictionId: id } });
+  assert.equal(saved.amount, 600_000n);
+  assert.equal(saved.approvedBy, 'fixture');
+  assert.ok(saved.confirmedAt);
+  assert.equal((await deposits(txHash)).length, 1);
+  assert.equal(await db.predictionRound.count(), before);
+});
+
+test('pending withdrawal blocks an automatic top-up, enough available funds finish without a transfer', async (t) => {
+  const { processRequest, state, request } = await autoFixture(t, 63);
+  const wallet = await db.clubWallet.findUniqueOrThrow({ where });
+  await db.withdrawal.create({
+    data: {
+      id: hash(941),
+      clubWalletId: wallet.id,
+      safeAddress: safe,
+      destination: addr(9),
+      asset: 'pUSD',
+      amount: '400000',
+      nonce: '6',
+      fromBlock: '1',
+    },
+  });
+  await assert.rejects(processRequest(), /awaiting confirmation/);
+  assert.equal((await request()).processedAt, null);
+  await db.withdrawal.update({ where: { id: hash(941) }, data: { status: 'FAILED' } });
+  state.balance = 2_100_000n;
+  assert.equal((await processRequest()).status, 'SUFFICIENT');
+  assert.ok((await request()).processedAt);
+  assert.equal(state.transactions.length, 0);
+  assert.equal(await db.treasuryTransfer.count(), 0);
+});
+
+test('approval revocation stops queued work and cannot stop recovery of an already sent transfer', async (t) => {
+  const { processRequest, state, recover, request } = await autoFixture(t, 64);
+  policy({ approvals: [] });
+  await assert.rejects(processRequest(), { code: 'FUNDING_NOT_APPROVED' });
+  assert.equal(state.transactions.length, 0);
+  policy({ approvals: [{ ...approval, scope: 'auto' }] });
+  state.lost = true;
+  await assert.rejects(processRequest(), /lost broadcast/);
+  assert.ok((await request()).processedAt);
+  policy({ enabled: false });
+  assert.equal((await recover()).status, 'FUNDED');
+  assert.equal(await pending(), null);
+  assert.equal(state.posts, 1);
+  assert.equal(state.transactions.length, 1);
+});
+
+test('daily and monthly treasury limits and per-club limit include prior reservations', async (t) => {
+  const { run, state } = fixture(70);
+  const today = new Date();
+  const first = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const record = (day, i, target) => ({
+    txHash: hash(3000 + i),
+    walletId: 'w' + i,
+    clubId: target,
+    agentUserId: 'admin',
+    safe,
+    sender,
+    amount: 5_000_000n,
+    approvedAt: new Date(approval.approvedAt),
+    approvedBy: 'fixture',
+    reservedAt: day,
+    confirmedAt: day,
+  });
+  await db.treasuryTransfer.create({ data: record(today, 0, clubId) });
+  await assert.rejects(run(), /Club funding limit/);
+  await db.treasuryTransfer.deleteMany();
+  await db.treasuryTransfer.createMany({
+    data: Array.from({ length: 4 }, (_, i) => record(today, i, 'club' + i)),
+  });
+  await assert.rejects(run(), /Treasury funding limit/);
+  await db.treasuryTransfer.deleteMany();
+  await db.treasuryTransfer.createMany({
+    data: Array.from({ length: 60 }, (_, i) => record(first, i, 'club' + i)),
+  });
+  await assert.rejects(run(), /Treasury funding limit/);
+  assert.equal(state.transactions.length, 0);
+  assert.equal(state.posts, 0);
+});

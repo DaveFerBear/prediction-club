@@ -21,10 +21,9 @@ export function tradingStatus(balance: bigint, allowances: bigint[], approvals: 
   };
 }
 
-export async function readTradingStatus(safe: Address) {
+export async function readTradingStatus(safe: Address, client = createPolymarketPublicClient()) {
   const pUsd = getPusdTokenAddress();
   if (!pUsd) throw new Error('pUSD trading requires Polygon mainnet');
-  const client = createPolymarketPublicClient();
   const [balance, allowances, approvals] = await Promise.all([
     client.readContract({
       address: pUsd,

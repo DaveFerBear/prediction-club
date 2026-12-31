@@ -1,6 +1,6 @@
 # Predictor
 
-**Log-only implementation.** Predictor reads public X posts from TeaPaw RSS with HTML recovery, uses the OpenAI Agents API to match forecasts to Polymarket and submits approved interpretations to the web application. Web validates each submission and writes a structured log. In database roster mode the submission endpoint reads the current X account authorization. It never writes prediction rounds or calls a wallet or trading service. Enabling web orders or running Chainworker in full mode cannot turn these submissions into trades.
+**Log-only by default.** Predictor reads public X posts from TeaPaw RSS with HTML recovery, uses the OpenAI Agents API to match forecasts to Polymarket and submits approved interpretations to the web application. Web validates each submission and writes a structured log. With the database roster and an explicit web opt-in, it also saves a request for the [treasury worker](#optional-auto-funding) to review. Only a separately authorized worker can move treasury funds. Neither the endpoint nor that worker creates prediction rounds or places orders.
 
 ```text
 TeaPaw feeds → Predictor → POST /api/internal/predictions → web log
@@ -8,6 +8,8 @@ TeaPaw feeds → Predictor → POST /api/internal/predictions → web log
          Sol and Astra        Fresh Polymarket rules
                   ↕
          Polymarket search
+
+Validated submission → optional funding request → treasury worker → approved agent Safe
 ```
 
 [Predictor entry point](../apps/predictor/src/index.ts) · [Web route](../apps/web/src/app/api/internal/predictions/route.ts) · [Shared request and market checks](../packages/shared/src/predictions.ts) · [Offline integration test](../tests/predictor/log-only.test.cjs)
@@ -23,6 +25,7 @@ To run against live sources, provide the settings below through the two services
 | `PREDICTOR_CLUBS_JSON` | Web and Predictor | Set the same selector or explicit JSON roster on both services. Use a single line. |
 | `PREDICTOR_SERVICE_TOKEN` | Predictor | Dedicated secret, 32 to 512 visible ASCII characters without spaces. Use 32 random bytes encoded as hex. |
 | `PREDICTOR_SERVICE_TOKEN_SHA256` | Web | SHA-256 of the exact bearer token as a UTF-8 string, encoded as 64 hex characters. Keep the original token out of web configuration. |
+| `PREDICTOR_FUNDING_QUEUE_ENABLED` | Web | Leave unset for log-only delivery. Only the exact value `true` with the `x-accounts` roster enables [funding intake](#optional-auto-funding). |
 | `PREDICTOR_WEB_ORIGIN` | Predictor | HTTPS origin of web, without a path. HTTP is allowed for loopback development. |
 | `OPENAI_API_KEY` | Predictor | Agents API access to GPT-6.2 Sol and GPT-6.3 Astra. |
 | `PREDICTOR_STATE_DIR` | Predictor | Defaults to `.cache/predictor` under the working directory. Compose mounts a persistent volume at `/var/lib/predictor`. |
@@ -178,22 +181,43 @@ A successful response is HTTP 200.
 }
 ```
 
-The ID combines club slug, post ID and market ID. Deduplicate logs by this ID when scoring the pilot. A lost response can produce duplicate log lines. No round, member allocation or ledger commitment is created.
+The ID combines club slug, post ID and market ID. Deduplicate logs by this ID when scoring the pilot. A lost response can produce duplicate log lines. The request format and `LOGGED` response stay the same with funding intake enabled. This receipt confirms delivery to web. It grants no funding or trading permission and creates no round, member allocation or ledger commitment.
 
 | HTTP | Meaning |
 | --- | --- |
 | 400 | Invalid schema, body size or content type |
 | 401, 403 | Invalid credential or unauthorized club or source |
-| 409 | Market terms changed after research |
-| 422 | Ineligible market, outcome, timing or club matching policy |
-| 503 | Missing or invalid service configuration or failed market refresh |
+| 409 | Market terms changed after research, or an existing funding request has the same ID with a different club or payload |
+| 422 | Ineligible market, outcome, timing or club matching policy, including expiry during intake |
+| 503 | Missing or invalid service configuration, failed market refresh or unavailable intake storage |
 
 Errors follow the existing web envelope, for example `{"success":false,"error":{"code":"RULES_CHANGED","message":"The market terms have changed. Revalidate the match."}}`.
 
+## Optional auto-funding
+
+Follow the [treasury runbook](../apps/web/src/scripts/agents/README.md#fund-agent-treasuries) for enrollment, limits, execution, revocation and recovery. The database owner must apply [20261231013000_treasury_funding](../packages/db/prisma/migrations/20261231013000_treasury_funding/migration.sql) before enabling intake. The worker also requires [20261218024500_confirmed_order_accounting](../packages/db/prisma/migrations/20261218024500_confirmed_order_accounting/migration.sql) for the pending transfer checkpoint. Regenerate the Prisma client after applying the migrations.
+
+**Intake.** With `PREDICTOR_CLUBS_JSON='{"roster":"x-accounts"}'` and `PREDICTOR_FUNDING_QUEUE_ENABLED=true` on web, [intake](../apps/web/src/lib/prediction-funding-intake.ts) records a `PredictionFundingRequest` only after the usual authorization, freshness and market checks. The request stores the validated submission, the club ID from the database binding and the earlier of the market deadline or 24 hours after the source post. Exact retries keep the original record, expiry and processing state. A storage outage returns HTTP 503 so Predictor retries the same submission. Static rosters remain log-only.
+
+**Execution.** Run `yarn agent:fund --auto` for one dry run over queued requests. **`yarn agent:fund --auto --execute` can move real pUSD** in a single pass. Neither command starts a timer. Manual funding uses a separate approval scope. Use `yarn agent:fund --reconcile` to check an outstanding transaction without the signing key. Turning off web intake stops new requests but leaves existing ones in the queue. Disable the treasury policy to stop new transfers.
+
+Auto-funding starts disabled with an empty allowlist. A club must pass **both** checks before it can receive a top-up.
+
+1. **We created it.** Verify the original club ID and `createdByUserId` against our reviewed creation records. Missing or conflicting evidence blocks enrollment.
+2. **We designated it for funding.** A treasury operator must explicitly approve the exact production club ID, creator ID, agent user ID and the agent's club Safe address in a separate, operator-controlled allowlist. Record who approved it and when. Predictor, web requests and club admins cannot grant this permission. Adding a club to the X roster, assigning the agent as admin or enabling a trading strategy grants no funding rights.
+
+The funding worker must never create a club by slug or enroll a replacement wallet. Provision and verify the agent's wallet separately before approving the destination. Only the approved agent wallet can receive treasury funds. Ordinary members are excluded.
+
+Before signing each transfer, including queued retries, the worker must recheck the current allowlist, creator, active agent admin membership, wallet identity and on-chain ownership. A missing policy, revocation, changed destination or ownership mismatch stops new transfers. Resolve the destination and amount inside the worker. Keep the treasury key out of Predictor and web.
+
+Require a fresh, eligible prediction and fund only its shortfall after existing commitments and withdrawals. Reserve per-club and global spending limits atomically, including outstanding transfers. Deduplicate by prediction ID and reconcile a pending transfer by hash before considering another payment. A global stop must block new transfers while allowing reconciliation. Funding approval alone grants no permission to trade.
+
+Before activation, test denial for an undesignated first-party club, a third-party club with the agent as admin, a reused slug, a changed Safe, a member wallet and a revoked queued request. Test concurrent duplicates and budget exhaustion. Verify an approved case in dry run without signing or moving funds.
+
 ## Before live trading
 
-The intended fan-club administrator is [the existing agent account](../apps/web/src/scripts/agents/shared.ts#L18), `predictionclubagent@gmail.com`. This release neither provisions that account nor acts on its behalf.
+The intended fan-club administrator is [the existing agent account](../apps/web/src/scripts/agents/shared.ts#L18), `predictionclubagent@gmail.com`. Funding its approved club wallet does not publish a prediction or trigger a trade.
 
 - [ ] Review logged matches against source posts. Measure distinct seven-day resolutions per club, false positives, latency and cost per accepted match.
 - [ ] Automatically approve membership requests for public fan clubs. Preserve explicit trading consent. Keep [manual review](../apps/web/src/controllers/ApplicationController.ts#L132) until then. Prevent members who are still setting up or funding their wallets from blocking the entire club.
-- [ ] Before any funded release, enforce active administrator status, server-controlled stakes and limits, fresh market eligibility and durable duplicate protection under the club lock. Reuse the [existing creation transaction](../apps/web/src/controllers/PredictionRoundController.ts#L47) for the pending round, allocations and pUSD reservations. [Chainworker](../apps/chainworker/src/poll.ts#L108) would then fulfill eligible rounds. This requires a separate implementation and explicit activation.
+- [ ] Before any live trades, enforce active administrator status, server-controlled stakes and limits, fresh market eligibility and durable duplicate protection under the club lock. Reuse the [existing creation transaction](../apps/web/src/controllers/PredictionRoundController.ts#L47) for the pending round, allocations and pUSD reservations. [Chainworker](../apps/chainworker/src/poll.ts#L108) would then fulfill eligible rounds. This requires a separate implementation and explicit activation.

@@ -74,7 +74,7 @@ test('log-only delivery reads the current club binding and rejects deleted, disa
       where.status.in.includes(account.status) &&
       where.club.slug === account.slug
     )
-      return { handle: account.handle };
+      return { handle: account.handle, clubId: 'original-club-id' };
     return null;
   });
   const logs = t.mock.method(console, 'info', () => {});

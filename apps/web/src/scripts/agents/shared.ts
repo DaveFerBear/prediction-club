@@ -15,7 +15,22 @@ export type ScriptUser = {
   turnkeySubOrgId: string | null;
 };
 
-export const AGENT_OWNER_EMAIL = 'predictionclubagent@gmail.com';
+export { agentOwnerEmail as AGENT_OWNER_EMAIL } from '../../lib/agent-orders';
+
+// The standalone CLIs may interact with wallets outside the Next.js bundle.
+// The relayer SDK otherwise prints raw Safe requests and signatures.
+export function installAgentLogging() {
+  for (const method of ['log', 'warn', 'error'] as const) {
+    const output = console[method].bind(console);
+    console[method] = (line: unknown) => {
+      if (
+        typeof line === 'string' &&
+        /^\[(?:agent:fund|agent:wrap|agent:approve|agent:schedule|run-agent)\] /.test(line)
+      )
+        output(line);
+    };
+  }
+}
 
 export function loadEnvForScripts() {
   const cwd = process.cwd();
@@ -31,10 +46,11 @@ export function loadEnvForScripts() {
   ];
 
   const loaded = new Set<string>();
-  for (const candidate of candidates) {
+  // Honor explicit environment variables, then the most specific local file.
+  for (const candidate of candidates.reverse()) {
     if (!fs.existsSync(candidate)) continue;
     if (loaded.has(candidate)) continue;
-    loadDotEnv({ path: candidate, override: true });
+    loadDotEnv({ path: candidate, override: false });
     loaded.add(candidate);
   }
 
@@ -60,6 +76,18 @@ export function parseCliArgs(argv = process.argv.slice(2)): CliArgs {
   }
 
   return args;
+}
+
+// A misspelled scope or unsupported --dry-run must never fund every club.
+export function parseFundingFilters(argv = process.argv.slice(2)): CliArgs {
+  const filters = parseCliArgs(argv);
+  if (
+    argv.some((arg) => !/^--(?:agent|club-slug)=[\w-]+$/.test(arg)) ||
+    Object.keys(filters).length !== argv.length
+  ) {
+    throw new Error('Expected optional --agent=<id> and --club-slug=<slug> filters.');
+  }
+  return filters;
 }
 
 export function getRequiredStringArg(args: CliArgs, key: string): string {
@@ -127,36 +155,23 @@ export function isWalletAddress(value: string) {
   return walletAddressPattern.test(value);
 }
 
-export async function resolveOwnerUser(prisma: PrismaClient, ownerArg: string): Promise<ScriptUser> {
+export async function resolveOwnerUser(
+  prisma: PrismaClient,
+  ownerArg: string
+): Promise<ScriptUser> {
   const trimmed = ownerArg.trim();
   const lower = trimmed.toLowerCase();
 
-  const user = trimmed.includes('@')
-    ? await prisma.user.findFirst({
-        where: {
-          email: {
-            equals: lower,
-            mode: 'insensitive',
-          },
-        },
-        select: {
-          id: true,
-          email: true,
-          walletAddress: true,
-          turnkeySubOrgId: true,
-        },
-      })
-    : isWalletAddress(trimmed)
-      ? await prisma.user.findUnique({
-          where: { walletAddress: lower },
-          select: {
-            id: true,
-            email: true,
-            walletAddress: true,
-            turnkeySubOrgId: true,
-          },
-        })
-      : null;
+  if (!trimmed.includes('@') && !isWalletAddress(trimmed)) throw new Error('Invalid owner');
+  // The unique email index is case sensitive. Never choose between two matches.
+  const [user, duplicate] = await prisma.user.findMany({
+    where: trimmed.includes('@')
+      ? { email: { equals: lower, mode: 'insensitive' } }
+      : { walletAddress: lower },
+    select: { id: true, email: true, walletAddress: true, turnkeySubOrgId: true },
+    take: 2,
+  });
+  if (duplicate) throw new Error('Ambiguous agent owner');
 
   if (!user) {
     throw new Error(`Could not find user for owner "${ownerArg}"`);
@@ -166,8 +181,7 @@ export async function resolveOwnerUser(prisma: PrismaClient, ownerArg: string): 
 }
 
 export function logJsonSummary(label: string, payload: unknown) {
-  console.log(`${label}:`);
-  console.log(JSON.stringify(payload, null, 2));
+  console.log(`${label}\n${JSON.stringify(payload, null, 2)}`);
 }
 
 export function daysAgo(days: number) {

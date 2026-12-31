@@ -41,6 +41,12 @@ const hash = (n) => '0x' + n.toString(16).padStart(64, '0');
 const ctx = { params: { slug: 'private-fixture' } };
 const users = ['admin', 'member', 'visitor'];
 const clubId = ctx.params.slug;
+// Node 22 runs top-level before hooks concurrently. Register any dependent
+// setup here so it cannot race the fixture inserts.
+const extensions = [];
+function afterSeed(fn) {
+  extensions.push(fn);
+}
 before(async () => {
   assert.equal(await db.club.count(), 0, 'Requires a brand-new fixture database');
   if (database === 'seed') return; // Exercise the demo seed on an empty fixture.
@@ -75,6 +81,7 @@ before(async () => {
     })),
   });
   await round('private-round', 'PENDING');
+  for (const setup of extensions) await setup();
 });
 after(async () => db.$disconnect());
 
@@ -215,6 +222,7 @@ function fakeTransfer(
   return () => arrivals;
 }
 module.exports = {
+  afterSeed,
   db,
   worker,
   request,

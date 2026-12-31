@@ -68,6 +68,7 @@ model Club {
   predictionRounds       PredictionRound[]
   ledgerEntries          LedgerEntry[]
   xAccounts              XAccount[]
+  fundingRequests        PredictionFundingRequest[]
 
   @@index([slug])
   @@index([createdByUserId])
@@ -77,6 +78,43 @@ enum XAccountStatus {
   ACTIVE
   DORMANT
   DISABLED
+}
+
+// Web may enqueue a verified interpretation. Only the treasury runner can
+// authorize a transfer. A processed request without a transfer had enough funds.
+model PredictionFundingRequest {
+  id          String    @id
+  clubId      String
+  club        Club      @relation(fields: [clubId], references: [id], onDelete: Restrict)
+  payload     Json
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+  processedAt DateTime?
+  transfer    TreasuryTransfer?
+
+  @@index([processedAt, expiresAt])
+  @@index([clubId])
+}
+
+// One durable budget reservation per signed payment. Never derive spend from
+// the current wallet balance or delete this record when an approval is revoked.
+model TreasuryTransfer {
+  txHash       String    @id
+  predictionId String?   @unique
+  request      PredictionFundingRequest? @relation(fields: [predictionId], references: [id], onDelete: Restrict)
+  clubId       String
+  walletId     String
+  agentUserId  String
+  sender       String
+  safe         String
+  amount       BigInt
+  approvedBy   String
+  approvedAt   DateTime
+  reservedAt   DateTime
+  confirmedAt  DateTime?
+
+  @@index([reservedAt])
+  @@index([confirmedAt])
 }
 
 // One row per X author. Multiple hosts may contribute to the same club.
@@ -156,6 +194,7 @@ model ClubWallet {
   provisioningError       String?
   provisionedAt           DateTime?
   lastProvisioningAttemptAt DateTime?
+  pendingFunding          Json? // Non-secret transaction identity for agent deposit recovery.
   isDisabled              Boolean          @default(false)
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
@@ -320,6 +359,9 @@ model PredictionRoundMember {
   // Order-placement metadata: null at creation, set when chainworker places orders.
   // Polymarket order metadata (minimal useful fields from /orders/get-order)
   orderId       String? // CLOB order identifier.
+  orderDigest   String? @unique // Locally signed order hash, reserved before submitting the order.
+  orderTradeIds String[] @default([]) // Matched trades awaiting finality, retained for audit.
+  filledShares  String? // Confirmed CTF share base units. commitAmount then holds actual cost with fees.
   orderStatus   String? // Latest order status from CLOB.
   orderSide     String? // Order side (BUY/SELL).
   orderPrice    String? // Order price at placement.

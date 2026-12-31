@@ -11,3 +11,19 @@ export const POLYMARKET_CONTRACTS = {
   onramp: '0x93070a847efEf7F70739046A929D47a521F5B8ee',
   offramp: '0x2957922Eb93258b93368531d39fAcCA3B4dC5854',
 } as const;
+
+// Check only the encoding. Also require an explicit V2 market version before
+// routing a trade, since an ordinary CTF condition can end in a zero byte.
+export function v2OutcomeIndex(conditionId: string, tokenId: string): 0 | 1 | null {
+  if (
+    typeof conditionId !== 'string' ||
+    !/^0x[0-9a-f]{62}00$/i.test(conditionId) ||
+    typeof tokenId !== 'string' ||
+    !/^[1-9]\d{0,77}$/.test(tokenId)
+  )
+    return null;
+  const condition = BigInt(conditionId);
+  if (!condition) return null;
+  const position = BigInt(tokenId);
+  return position === condition ? 0 : position === condition + 1n ? 1 : null;
+}

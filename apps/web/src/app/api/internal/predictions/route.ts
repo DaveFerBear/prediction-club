@@ -17,6 +17,7 @@ import {
   validationError,
 } from '@/lib/api';
 import { predictorAuth, readPredictionBody } from '@/lib/internal-predictions';
+import { enqueuePredictionFunding } from '@/lib/prediction-funding-intake';
 
 async function authorizedAuthor(clubSlug: string, authorId: string) {
   const raw = process.env.PREDICTOR_CLUBS_JSON;
@@ -24,16 +25,18 @@ async function authorizedAuthor(clubSlug: string, authorId: string) {
     // Check the current relationship even if the worker is using an older poll schedule.
     const account = await prisma.xAccount.findUnique({
       where: { authorId, status: { in: ['ACTIVE', 'DORMANT'] }, club: { slug: clubSlug } },
-      select: { handle: true },
+      select: { handle: true, clubId: true },
     });
-    return account && { handle: account.handle, matching: 'standard' as const };
+    if (!account?.clubId) return null;
+    return { handle: account.handle, clubId: account.clubId, matching: 'standard' as const };
   }
   const club = loadClubs(raw).find((entry) => entry.clubSlug === clubSlug);
   const account = club?.accounts.find((entry) => entry.authorId === authorId);
-  return club && account && { handle: account.handle, matching: club.matching };
+  return club && account && { handle: account.handle, clubId: null, matching: club.matching };
 }
 
-// Log only. This endpoint never creates a round or reserves funds, even when trading is enabled.
+// Optional intake is a request for independent review by the treasury worker.
+// This endpoint never authorizes a transfer, creates a round or reserves funds.
 export async function POST(request: Request) {
   const auth = predictorAuth(request.headers.get('authorization'));
   if (auth === 'unconfigured') {
@@ -81,6 +84,20 @@ export async function POST(request: Request) {
   }
   if (!market.outcomes.includes(outcome)) {
     return apiError('INVALID_OUTCOME', 'The outcome does not match a market label.', 422);
+  }
+
+  if (author.clubId && process.env.PREDICTOR_FUNDING_QUEUE_ENABLED === 'true') {
+    try {
+      const intake = await enqueuePredictionFunding(author.clubId, prediction, market.end);
+      if (intake === 'expired') {
+        return apiError('PREDICTION_EXPIRED', 'The prediction has expired.', 422);
+      }
+      if (intake === 'conflict') {
+        return apiError('PREDICTION_CONFLICT', 'The prediction ID is already in use.', 409);
+      }
+    } catch {
+      return apiError('PREDICTOR_UNAVAILABLE', 'Prediction intake is unavailable.', 503);
+    }
   }
 
   const result = { predictionId: predictionId(prediction), status: 'LOGGED' as const };

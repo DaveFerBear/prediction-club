@@ -1,5 +1,7 @@
 const GAMMA_BASE_URL = 'https://gamma-api.polymarket.com';
 
+export type MarketProtocol = 'v1' | 'v2';
+
 export interface ListMarketsInput {
   limit?: number;
   offset?: number;

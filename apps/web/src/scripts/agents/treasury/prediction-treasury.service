@@ -1,0 +1,21 @@
+[Unit]
+Description=Preview authorized Predictor treasury requests
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=prediction-treasury
+Group=prediction-treasury
+WorkingDirectory=/opt/prediction-club/apps/web
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/prediction-treasury/runner.env
+ExecStart=/usr/bin/node --import tsx src/scripts/agents/fund-agent-wallets.ts --auto
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+CapabilityBoundingSet=
+LimitCORE=0

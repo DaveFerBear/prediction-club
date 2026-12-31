@@ -10,7 +10,7 @@ This folder now uses a single config-driven runner:
 - Database configured (`DATABASE_URL`)
 - Service owner user `predictionclubagent@gmail.com` exists in DB
 - Service owner has completed Turnkey sign-in (has `turnkeySubOrgId`)
-- Tap wallet private key set (`AGENT_TAP_PRIVATE_KEY`) for treasury funding
+- Only the isolated treasury process needs `AGENT_TAP_PRIVATE_KEY` for authorized transfers.
 
 For LLM selection, install AI SDK packages in web workspace:
 
@@ -65,38 +65,101 @@ npx tsx apps/web/src/scripts/agents/run-agent.ts --agent=openai-predicts --mode=
 
 ## Fund Agent Treasuries
 
-Transfers Polygon pUSD from the tap wallet to enabled clubs below the minimum. This command moves real funds. Existing Safes need a separate update to trading approvals in the club treasury.
+**Funding is off by default.** The treasury worker transfers Polygon pUSD to the designated agent's Safe. Each member has a separate wallet. Ordinary member wallets, club creation, wallet provisioning, token conversion, approvals and order submission are outside this command. A deposit does not publish a prediction. The [Predictor endpoint](../../../../../docs/prediction-service.md#optional-auto-funding) stays log-only unless the web operator opts into intake.
 
-```bash
-yarn agent:fund
+### What changed
+
+Both paths use [one funding decision](agent-funding.ts), [authorization policy](funding-policy.ts), [budget check](funding-budget.ts) and [receipt verifier](funding-transfer.ts). Older versions of `agent:fund` automatically provisioned missing wallets and could pay several clubs on a bare invocation. Retire those versions before granting the new runner signing access. A bare invocation now previews eligible manual agents. No scope is inherited from an earlier configuration.
+
+| Rule | Automatic | Manual |
+| --- | --- | --- |
+| Source | Unprocessed, unexpired Predictor request | One explicitly selected enabled strategy from `agents.json` for live execution |
+| Required operator scope | `auto` | `manual` |
+| Amount | Shortfall to 1.10 pUSD available for a 1 pUSD buy plus fees | Restore gross balance to 5 pUSD only below 2 pUSD |
+| Per club | One transfer per UTC day across both paths | Same |
+| Treasury | 20 pUSD per UTC day and 300 per UTC calendar month across both paths | Same |
+
+These are **funding** limits. They do not limit trades made with a funded balance. Gas is separate. Both paths simulate the transfer and cap gas at 200,000 units and 0.05 POL. `AGENT_TAP_MAX_GAS_WEI` can lower that cap or stop new payments with `0`. Change [the constants](agent-funding-config.ts) and review the database constraints together if the limits ever change.
+
+### Prepare an isolated runner
+
+1. Use a dedicated OS account and a trusted checkout with locked dependencies, a generated Prisma client and built shared package. Run commands below from the repository root. The database owner reviews pending migrations before applying them. The worker requires `20261218024500_confirmed_order_accounting`, `20261229182000_x_account` and `20261231013000_treasury_funding`. If history differs, reconcile it before enabling intake. Never reset a shared database.
+2. Supply `DATABASE_URL`, `POLYGON_RPC_URL` (HTTPS, Polygon mainnet), `AGENT_FUNDING_ORIGINS_FILE` and `AGENT_FUNDING_POLICY_FILE` directly to the treasury process. Keep operator files outside the checkout in directories that web, Predictor and the service account cannot write. Use absolute paths to regular files, no symlinks, no group or other write access. For example, use a root-owned directory and root-owned files readable by the runner's group. Replace each file atomically. Each file is limited to 2 MiB and uses plain ASCII JSON tokens with unique keys.
+3. Keep `AGENT_TAP_PRIVATE_KEY` in the treasury process's secret environment only for authorized execution. No key is required to preview or reconcile. The funding command does not load script or web dotenv files. Do not give the key or policy write access to Predictor, the web application, the strategy scheduler or Chainworker. Use a dedicated funding account with a limited balance and one writer. Stop other tap operations, including conversions, while automatic funding runs.
+4. For automatic funding set `NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED=true` in the isolated runner only when the order service is eligible and enabled. Use the same builder code as the order service if one is configured. The runner independently checks its host's eligibility before a quote. This flag alone cannot move funds. Set `PREDICTOR_FUNDING_QUEUE_ENABLED=true` on web with the database roster only when you intend to collect funding requests. Static rosters and older log lines cannot create requests.
+
+The database owner can use these commands after reviewing the migration history.
+
+```sh
+(cd packages/db && npx prisma migrate status)
+# After reviewing the full pending list
+yarn db:migrate
+yarn db:generate
+yarn workspace @prediction-club/shared build
 ```
 
-or directly:
+### Enroll and revoke a club
 
-```bash
-npx tsx apps/web/src/scripts/agents/fund-agent-wallets.ts
+Create two separate operator files. These are synthetic examples. No club is approved by default.
+
+**Origins** at `AGENT_FUNDING_ORIGINS_FILE` lists reviewed creation records. Confirm each original production `Club.id` and `createdByUserId` against the team's creation history. A current membership, X binding, display name or slug cannot prove origin. If the evidence is missing, leave the club out.
+
+```json
+{
+  "trustedCreatorIds": ["founder-id"],
+  "clubs": [{"clubId": "original-club-id", "creatorId": "founder-id"}]
+}
 ```
 
-Current behavior:
+**Designations** at `AGENT_FUNDING_POLICY_FILE` authorizes a subset. Verify the `User.id` for `predictionclubagent@gmail.com` and its already provisioned `ClubWallet.polymarketSafeAddress` independently. Pin the tap's public sender address. Set `approvedAt` to the actual approval time in UTC. The worker rejects a queued request created before its current approval. Each club and Safe can appear only once. A mismatched origin, malformed policy or duplicate destination blocks the entire policy.
 
-- Reads all enabled agents from `agents.json`
-- Auto-creates missing clubs by slug (same as run-agent)
-- Ensures each club wallet exists and is provisioned
-- Checks safe pUSD balance
-- If balance `< MIN`, transfers enough pUSD from tap wallet to reach `TARGET`
-- Records confirmed deposits via `LedgerController.recordDeposit`
-
-Fund a single agent club:
-
-```bash
-yarn agent:fund --agent=openai-predicts
+```json
+{
+  "enabled": false,
+  "sender": "0x2222222222222222222222222222222222222222",
+  "approvals": [{
+    "clubId": "original-club-id",
+    "creatorId": "founder-id",
+    "agentUserId": "agent-user-id",
+    "safe": "0x1111111111111111111111111111111111111111",
+    "scope": "auto",
+    "approvedBy": "operator@example.com",
+    "approvedAt": "2026-12-31T00:00:00Z"
+  }]
+}
 ```
 
-or by club slug:
+To enroll a batch, review the ID and Safe pairs, then add only the approved entries. Keep independent copies of the reviewed origins and approval history. A changed wallet requires a new review and timestamp. To revoke, remove the designation. To pause all transfers, atomically set `enabled` to `false` and stop the timer. The worker rereads both files at authorization, before signing and before broadcast. A submitted transfer can still settle. Disabling web intake alone leaves prior requests eligible until they expire.
 
-```bash
-yarn agent:fund --club-slug=openai-predicts
+### Preview, then operate
+
+For a keyless rehearsal on an isolated runner, use the reviewed production-shaped files with `enabled: true` and **omit the signing key**. Keep scheduled execution stopped. A disabled policy rejects even previews. The worker prints one decision per candidate. A preview makes no writes, acquires no durable reservation and signs nothing. Each preview checks the current budget independently. A later execution recalculates all checks.
+
+```sh
+yarn agent:fund --auto
+yarn agent:fund --agent=openai-predicts --dry-run
+yarn agent:fund --club-slug=openai-predicts --dry-run
 ```
+
+The queue worker checks the original account binding, X post timestamp, market terms, side, trading approvals, live CTF v1 liquidity and fees. It skips processed and expired requests and refuses to sign within two minutes of expiry. An unsettled round for that condition blocks funding. Pending buy reservations reduce available pUSD. A pending withdrawal, an unconfirmed submitted order or an overdrawn account defers the decision. The sole Safe owner, threshold, derived address, agent identity and live admin membership must still match.
+
+**The next commands can move real pUSD.** Run only the desired command after explicit authorization. Automatic mode processes one pass, ordered by expiry. Manual execution requires one agent or club filter. A manual approval never authorizes automatic payments.
+
+```sh
+yarn agent:fund --auto --execute
+yarn agent:fund --agent=openai-predicts --execute
+```
+
+For recurring checks, use the [service](treasury/prediction-treasury.service) and [timer](treasury/prediction-treasury.timer) as templates on the isolated treasury host. Adjust the checkout, Node path and environment file. The template runs a preview every five minutes. Test the service once without a key. Only after authorization, add `--execute` to its `ExecStart`, supply the key via the service's protected environment file, reload systemd and start the timer. No installer starts it automatically. Monitor journal output for failures and unexpected activity. Keep exactly one treasury installation.
+
+### Audit and recovery
+
+- `PREVIEW` shows the recipient and transfer amount. `SUFFICIENT` means the wallet already covers its target. For automatic execution the request is then marked processed without a payment. `PROCESSED` means another attempt already handled it. `FUNDED` and `RECONCILED` include a transaction hash. A zero candidate count can mean no eligible requests or no matching approvals.
+- A global PostgreSQL transaction lock serializes budget checks. A `TreasuryTransfer` record stores the signed transaction hash, actual amount in millionths of a pUSD, agent, destination, approval metadata and reservation time. `predictionId` is unique for automatic transfers. Pending reservations count against limits. `ClubWallet.pendingFunding` stores the same public transaction identity before broadcast. The runner never stores the signed bytes. A failed or ambiguous transfer blocks new ones.
+- After a timeout or interrupted broadcast run `yarn agent:fund --reconcile`. This works with a disabled policy and no key. It checks the exact transaction, nonce, transfer calldata, receipt, canonical block, finality and ledger deposit. For a pre-migration checkpoint also provide the independently verified public `AGENT_TAP_ADDRESS`. Automatic execution reconciles first. Recovery never signs or resends a payment.
+- On a missing, reverted or inconsistent transaction, stop execution and review the hash, sender nonce, destination, amount, finalized chain data and ledger entry. A crash before broadcast can leave a reserved but absent transaction. Never clear a checkpoint solely because time passed. Investigate `CHECK_FAILED` or policy errors before resuming. Do not paste credentials, signed bytes or raw provider errors into logs.
+
+Run `yarn test:predictor` and `yarn test:regression` to exercise the policy, intake and transfer path with simulated external calls and disposable database fixtures.
 
 ## CLI Flags
 
@@ -107,14 +170,8 @@ yarn agent:fund --club-slug=openai-predicts
 - `--provider=openai|anthropic|google` (optional override)
 - `--model=<model-name>` (optional override)
 - `--persona="<prompt text>"` (optional override)
-- `agent:fund` optional filters:
-  - `--agent=<id>`
-  - `--club-slug=<slug>`
 
-Legacy flags are not supported:
-
-- `--club`
-- `--dry-run`
+Use the [funding command reference](#preview-then-operate) for `agent:fund`. The `agent:run` command uses `--mode=preview` for a non-trading check.
 
 ## Behavior
 
