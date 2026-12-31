@@ -131,6 +131,8 @@ sudo docker logs --since "$START" prediction-predictor 2>&1 |
   python3 -B benchmark.py --start "$START" --hours 48 --pilots "$PILOTS"
 ```
 
+For unattended collection, install only `benchmark.py` and [`benchmark-vm.sh`](../apps/predictor/benchmark-vm.sh) in a separate root-only directory on the VM. From that directory run `sudo systemd-run --unit=predictor-json-48h --collect /bin/bash "$PWD/benchmark-vm.sh" "$START" "$PILOTS"`. The unit replaces `summary.json` atomically every 15 minutes and stops at the end. It leaves polling and trading alone. A reboot stops the transient unit. Reuse the original start time if restarting. Replacing the container can remove logs, so keep it running throughout the benchmark.
+
 The end is exclusive. The report flags partial windows and log gaps, separates first-page success from unresolved gaps, and measures request intervals between successive successful polls of the same tier. Post age measures time to ingestion for newly observed authored text, including posts filtered before research. The in-window subset excludes earlier posts recovered after downtime. These samples cannot measure posts the provider never returned. Session costs are the amounts reported by the Agents API, excluding any Search Pass or infrastructure bill.
 
 ## Processing and recovery
