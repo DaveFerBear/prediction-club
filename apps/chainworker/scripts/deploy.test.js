@@ -118,12 +118,17 @@ case "$1" in
     while [[ "$1" != --env-file ]]; do shift; done
     cp "$2" "$FIXTURE/rendered"
     echo example-id ;;
-  container) echo healthy ;;
+  container)
+    if [[ "$*" == *".Mounts"* ]]; then echo "$PILOT"; else echo healthy; fi ;;
+  run) exit "$PREFLIGHT" ;;
 esac`
   );
-  const deploy = (modes) =>
+  mock('id', 'test "$*" = "-g prediction-treasury"; echo 999');
+  const deploy = (modes, pilot = '', preflight = 0) =>
     run('bash', [path.join(__dirname, '..', 'deploy.sh')], {
       MODES: modes,
+      PILOT: pilot,
+      PREFLIGHT: String(preflight),
       DEPLOY_ENV_FILE: input,
       CHAINWORKER_ENV_FILE: input,
       SKIP_BUILD_PUSH: 'true',
@@ -137,6 +142,26 @@ esac`
   assert.match(calls(), /--log-driver json-file --log-opt max-size=10m --log-opt max-file=3/);
   assert.match(calls(), /create .*\ncontainer inspect .*\nstop .*\nrm .*\nrename .*\nstart /);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'rendered'), 'utf8'), /obsolete|GCP_/);
+  assert.doesNotMatch(calls(), /PREDICTOR_TRADING_POLICY_FILE/);
+
+  const policy = '/etc/prediction-treasury/trading';
+  for (const [mount, preflight] of [
+    ['/etc/prediction-treasury', 0],
+    [policy, 1],
+  ]) {
+    fs.writeFileSync(path.join(dir, 'docker.calls'), '');
+    assert.notEqual(deploy('settlement-only,full', mount, preflight).status, 0);
+    assert.doesNotMatch(calls(), /^(stop|create|start|rm) /m);
+  }
+  fs.writeFileSync(path.join(dir, 'docker.calls'), '');
+  const pilot = deploy('settlement-only,full', policy);
+  assert.equal(pilot.status, 0, pilot.stderr);
+  assert.match(calls(), /^run --rm --network none .*\/trading:ro /m);
+  assert.match(
+    calls(),
+    /^create --volume \/etc\/prediction-treasury\/trading:\/trading:ro --group-add 999 --env PREDICTOR_TRADING_POLICY_FILE=\/trading\/policy.json /m
+  );
+  assert.doesNotMatch(calls(), /tap\.cred|runner\.env|AGENT_TAP/);
   assert.equal(
     fs.readdirSync(dir).some((name) => name.startsWith('tmp.')),
     false

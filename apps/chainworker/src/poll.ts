@@ -109,6 +109,10 @@ export async function runOnce(
   for (const round of executionRounds) {
     if (shutdownState.requested) break;
     try {
+      // This legacy executor cannot enforce the agent-only scope or fee reserve.
+      // Leave these rounds pending for a Predictor-aware worker.
+      if (round.id.startsWith('predictor:'))
+        throw new Error('Predictor reservations require a guarded Chainworker');
       await executeRound(round);
     } catch (error) {
       failures++;

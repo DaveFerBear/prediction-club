@@ -138,6 +138,9 @@ test('funding checks the exact CTF side and its 1 pUSD principal against public 
     marketId: '17',
     targetTokenId: '22',
     targetOutcome: 'No',
+    marketSlug: null,
+    marketTitle: market.question,
+    marketEndAt: new Date(market.endDate),
     expiresAt: request.expiresAt,
   });
   assert.equal(calls.mock.callCount(), 3);

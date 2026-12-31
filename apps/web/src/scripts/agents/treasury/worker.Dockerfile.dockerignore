@@ -50,3 +50,6 @@
 !apps/web/src/scripts/agents/funding-policy.ts
 !apps/web/src/scripts/agents/funding-transfer.ts
 !apps/web/src/scripts/agents/shared.ts
+!apps/chainworker/src/controllers/predictor-policy.ts
+!apps/web/src/scripts/agents/predictor-trading.ts
+!apps/web/src/scripts/agents/trade-predictor.ts

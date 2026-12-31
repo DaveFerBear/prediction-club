@@ -1,0 +1,15 @@
+[Unit]
+Description=Reserve verified Predictor orders for the agent wallets
+Wants=network-online.target
+After=network-online.target prediction-treasury.service
+
+[Service]
+Type=oneshot
+ExecStart=/etc/prediction-treasury/run-trading.sh
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+LimitCORE=0

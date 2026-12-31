@@ -97,5 +97,13 @@ export async function assertFundingEligibility(
   // the reserved 1.10 pUSD. Recheck expiry after all network calls complete.
   await assertBuyBudget({ ...order, commitAmount: scheduledBudget }, 'v1');
   if (Date.now() >= expires) throw new Error('Funding prediction expired while quoting');
-  return { ...order, clubSlug, marketId, expiresAt: request.expiresAt };
+  return {
+    ...order,
+    clubSlug,
+    marketId,
+    expiresAt: request.expiresAt,
+    marketSlug: typeof raw.slug === 'string' ? raw.slug : null,
+    marketTitle: market.question,
+    marketEndAt: new Date(market.end),
+  };
 }

@@ -8,6 +8,7 @@ const { POLYMARKET_CONTRACTS } = require('@prediction-club/shared/polymarket-con
 const { erc20Abi, keccak256, encodeEventTopics, toHex, decodeFunctionData } = require('viem');
 const { LedgerController } = require('@/controllers/LedgerController');
 const { fundAgentWallet } = require('@/scripts/agents/agent-funding');
+const { treasuryLimits } = require('@/scripts/agents/agent-funding-config');
 const {
   AGENT_OWNER_EMAIL,
   parseFundingFilters,
@@ -15,6 +16,10 @@ const {
 } = require('@/scripts/agents/shared');
 const { reconcileFunding } = require('@/scripts/agents/funding-transfer');
 const { fundingCommand } = require('@/scripts/agents/funding-command');
+const { reservePrediction } = require('@/scripts/agents/predictor-trading');
+const { orderScope } = require('../../apps/chainworker/src/controllers/scheduled-order');
+const { predictorPolicy } = require('../../apps/chainworker/src/controllers/predictor-policy');
+const { Prisma } = require('@prediction-club/db');
 const { writeFileSync } = require('node:fs');
 const { getAddress, maxUint256 } = require('viem');
 const owner = addr(10);
@@ -123,12 +128,15 @@ function fixture(nonce, amount = 4000000n) {
       if (functionName === 'isApprovedForAll') return true;
       if (functionName === 'getThreshold') return state.threshold;
       if (functionName === 'getOwners') {
-        assert.equal(address, safe);
+        assert.equal(address.toLowerCase(), safe);
         return state.owners;
       }
       assert.equal(address, token);
       assert.equal(functionName, 'balanceOf');
-      assert.deepEqual(args, [safe]);
+      assert.deepEqual(
+        args.map((a) => a.toLowerCase()),
+        [safe]
+      );
       return state.balance;
     },
     simulateContract: async ({ account, address, args }) => {
@@ -445,6 +453,7 @@ async function autoFixture(t, nonce) {
   const conditionId = hash(531);
   const market = {
     id: '17',
+    slug: 'will-it-ship-today',
     conditionId,
     version: 'v1',
     active: true,
@@ -494,7 +503,7 @@ async function autoFixture(t, nonce) {
   const intent = { scope: 'auto', clubId, predictionId: id };
   const processRequest = (mode = data.execute) => fundAgentWallet(data.client, intent, mode);
   const request = () => db.predictionFundingRequest.findUniqueOrThrow({ where: { id } });
-  return { ...data, id, processRequest, enqueue, request };
+  return { ...data, id, processRequest, enqueue, request, market };
 }
 
 test('auto dry run, competing workers and delivery retries produce just the shortfall once', async (t) => {
@@ -595,4 +604,325 @@ test('daily and monthly treasury limits and per-club limit include prior reserva
   await assert.rejects(run(), /Treasury funding limit/);
   assert.equal(state.transactions.length, 0);
   assert.equal(state.posts, 0);
+});
+
+// Keep the earlier ordinary hold in the balance calculation, but outside the
+// daily window. The ordinary member stays active and must never be enrolled.
+async function tradingFixture(t, nonce) {
+  const data = await autoFixture(t, nonce);
+  const { id, client, state } = data;
+  const enabledAt = new Date(Date.now() - 90_000).toISOString();
+  const wallet = await db.clubWallet.update({
+    where,
+    data: {
+      provisionedAt: new Date(Date.now() - 120_000),
+      turnkeyDelegatedUserId: 'end-admin',
+    },
+  });
+  await db.club.update({ where: { id: clubId }, data: { isPublic: true } });
+  await db.predictionRound.update({
+    where: { id: 'private-round' },
+    data: { createdAt: new Date(Date.now() - 86_400_000) },
+  });
+  const pin = {
+    clubId,
+    creatorId: 'admin',
+    agentUserId: 'admin',
+    slug: clubId,
+    authorId: '42',
+    handle: 'example',
+    safe: getAddress(safe),
+    owner: getAddress(owner),
+    walletId: wallet.id,
+  };
+  process.env.PREDICTOR_TRADING_POLICY_FILE = process.env.PGHOST + '/predictor-trading.json';
+  const tradingPolicy = (overrides = {}) =>
+    writeFileSync(
+      process.env.PREDICTOR_TRADING_POLICY_FILE,
+      JSON.stringify({ enabled: true, enabledAt, clubs: [pin], ...overrides }),
+      { mode: 0o600 }
+    );
+  tradingPolicy();
+  t.after(async () => {
+    delete process.env.PREDICTOR_TRADING_POLICY_FILE;
+    delete process.env.AGENT_TAP_PRIVATE_KEY;
+    await db.ledgerEntry.deleteMany({ where: { predictionRoundId: { startsWith: 'predictor:' } } });
+    await db.predictionRound.deleteMany({ where: { id: { startsWith: 'predictor:' } } });
+    await db.clubWallet.update({ where, data: { pendingFunding: Prisma.DbNull } });
+  });
+  const reserve = (mode = 'execute', prediction = id) =>
+    reservePrediction(client, prediction, mode);
+  const sufficient = async () => {
+    state.balance = 2_100_000n;
+    assert.equal((await data.processRequest()).status, 'SUFFICIENT');
+    assert.equal(await db.treasuryTransfer.count(), 0);
+  };
+  return { ...data, reserve, sufficient, tradingPolicy, pin, wallet };
+}
+
+test('Predictor trading policy caps the pilot at 16 distinct clubs and excludes existing strategies', async (t) => {
+  const { tradingPolicy, pin } = await tradingFixture(t, 80);
+  const clubs = Array.from({ length: 16 }, (_, i) => ({
+    ...pin,
+    clubId: 'c-' + i,
+    walletId: 'w-' + i,
+    authorId: String(100 + i),
+    handle: 'user' + i,
+    slug: 'club-' + i,
+    safe: getAddress(addr(1000 + i)),
+    owner: getAddress(addr(2000 + i)),
+  }));
+  tradingPolicy({ clubs });
+  assert.equal(predictorPolicy().clubs.length, 16);
+  for (const badClubs of [
+    [...clubs, pin],
+    [{ ...pin, slug: 'openai-predicts' }],
+    [pin, { ...clubs[0], safe: pin.safe.toLowerCase() }],
+    [pin, { ...clubs[0], agentUserId: 'member' }],
+  ]) {
+    tradingPolicy({ clubs: badClubs });
+    assert.throws(predictorPolicy);
+  }
+});
+
+test('Predictor preview is inert and competing keyless reservations commit only the agent once', async (t) => {
+  const { id, reserve, sufficient, wallet, state, enqueue } = await tradingFixture(t, 81);
+  await sufficient();
+  assert.equal((await reserve('preview')).status, 'PREVIEW');
+  assert.equal(await db.predictionRound.count({ where: { id } }), 0);
+  assert.equal(await db.ledgerEntry.count({ where: { predictionRoundId: id } }), 0);
+  const results = await Promise.all([reserve(), reserve()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ['RESERVED', 'SKIPPED']);
+  assert.equal(await enqueue(), 'recorded');
+  assert.equal((await reserve()).status, 'SKIPPED');
+  const round = await db.predictionRound.findUniqueOrThrow({
+    where: { id },
+    include: { members: true, ledgerEntries: true },
+  });
+  assert.equal(round.status, 'PENDING');
+  assert.equal(round.createdByUserId, 'admin');
+  assert.equal(round.stakeTotal, '1100000');
+  assert.equal(round.marketSlug, 'will-it-ship-today');
+  assert.equal(round.targetTokenId, '21');
+  assert.equal(round.targetOutcome, 'Yes');
+  assert.deepEqual(
+    round.members.map((m) => [m.userId, m.commitAmount]),
+    [['admin', '1100000']]
+  );
+  assert.equal(round.ledgerEntries.length, 1);
+  const [hold] = round.ledgerEntries;
+  assert.equal(hold.userId, 'admin');
+  assert.equal(hold.clubWalletId, wallet.id);
+  assert.equal(hold.safeAddress.toLowerCase(), safe);
+  assert.equal(hold.type, 'COMMIT');
+  assert.equal(hold.asset, 'pUSD');
+  assert.equal(hold.amount, '-1100000');
+  assert.deepEqual(hold.metadata, { source: 'predictor-agent', protocol: 'v1', predictionId: id });
+  assert.equal(state.posts, 0);
+  assert.deepEqual(state.transactions, []);
+});
+
+test('Predictor requires separate current funding and trading grants, a keyless worker and fresh evidence', async (t) => {
+  const { id, sufficient, reserve, tradingPolicy, pin, state, request } = await tradingFixture(
+    t,
+    82
+  );
+  await sufficient();
+  for (const patch of [
+    { enabled: false },
+    { clubs: [] },
+    { clubs: [{ ...pin, safe: getAddress(addr(9)) }] },
+    { clubs: [{ ...pin, walletId: 'replaced' }] },
+    { clubs: [{ ...pin, authorId: '43' }] },
+    // The request itself is new, but the source post predates trading.
+    { enabledAt: new Date(Date.now() - 30_000).toISOString() },
+  ]) {
+    tradingPolicy(patch);
+    await assert.rejects(reserve());
+  }
+  tradingPolicy();
+  const { createdAt } = await request();
+  const setCreation = (stamp) =>
+    db.predictionFundingRequest.update({
+      where: { id },
+      data: { createdAt: stamp },
+    });
+  await setCreation(new Date(Date.now() - 100_000));
+  await assert.rejects(reserve());
+  await setCreation(createdAt);
+  policy({ approvals: [] });
+  await assert.rejects(reserve());
+  policy({ approvals: [{ ...approval, scope: 'auto' }] });
+  process.env.AGENT_TAP_PRIVATE_KEY = 'not-a-treasury-process';
+  await assert.rejects(reserve());
+  delete process.env.AGENT_TAP_PRIVATE_KEY;
+  state.owners = [addr(199)];
+  await assert.rejects(reserve());
+  state.owners = [owner];
+  state.balance -= 1n;
+  await assert.rejects(reserve());
+  assert.equal(await db.predictionRound.count({ where: { id } }), 0);
+  state.balance += 1n;
+  assert.equal((await reserve('preview')).status, 'PREVIEW');
+});
+
+test('Predictor waits for funding processing and the matching finalized receipt even after the balance changes', async (t) => {
+  const { id, reserve, state, processRequest, recover, request } = await tradingFixture(t, 83);
+  state.balance = 2_100_000n;
+  await assert.rejects(reserve());
+  state.balance = 1_500_000n;
+  state.lost = true;
+  await assert.rejects(processRequest(), /lost broadcast/);
+  assert.ok((await request()).processedAt);
+  assert.equal(state.balance, 2_100_000n);
+  await assert.rejects(reserve());
+  await recover();
+  const transfer = await db.treasuryTransfer.findUniqueOrThrow({ where: { predictionId: id } });
+  assert.ok(transfer.confirmedAt);
+  const patch = (data) => db.treasuryTransfer.update({ where: { predictionId: id }, data });
+  await patch({ confirmedAt: null });
+  await assert.rejects(reserve());
+  await patch({ confirmedAt: transfer.confirmedAt, walletId: 'different-wallet' });
+  await assert.rejects(reserve());
+  assert.equal(await db.predictionRound.count({ where: { id } }), 0);
+  await patch({ walletId: transfer.walletId });
+  assert.equal((await reserve()).status, 'RESERVED');
+  assert.equal(state.posts, 1);
+});
+
+test('a cancelled Predictor attempt still consumes the club UTC day for a distinct fresh request', async (t) => {
+  const { id, reserve, sufficient, request, market, state } = await tradingFixture(t, 84);
+  await sufficient();
+  assert.equal((await reserve()).status, 'RESERVED');
+  await db.predictionRound.update({ where: { id }, data: { status: 'CANCELLED' } });
+  const { payload } = await request();
+  // A second post during the same millisecond has a different snowflake.
+  payload.source.postId = String(BigInt(payload.source.postId) + 1n);
+  assert.equal(await enqueuePredictionFunding(clubId, payload, market.endDate), 'recorded');
+  const nextId = predictionId(payload);
+  assert.notEqual(id, nextId);
+  await db.predictionFundingRequest.update({
+    where: { id: nextId },
+    data: { processedAt: new Date() },
+  });
+  state.balance = 4_000_000n;
+  assert.equal((await reserve('execute', nextId)).status, 'SKIPPED');
+  assert.equal(await db.predictionRound.count({ where: { id: nextId } }), 0);
+  assert.equal(await db.ledgerEntry.count({ where: { predictionRoundId: nextId } }), 0);
+});
+
+// A 1.10 pUSD attempt fits 18 times in the daily budget and 272 in the monthly
+// budget. Past clubs still count after they are removed from the trading policy.
+for (const [period, attempts, nonce] of [
+  ['UTC day', 18, 86],
+  ['UTC calendar month', 272, 87],
+]) {
+  test(`Predictor caps trades across clubs by ${period}, including cancelled and released attempts`, async (t) => {
+    const { id, reserve, sufficient } = await tradingFixture(t, nonce);
+    await sufficient();
+    const start = new Date();
+    start.setUTCHours(0, 0, 0, 0);
+    if (period === 'UTC calendar month') {
+      // On the first day both windows coincide. Isolate the monthly ceiling
+      // in this test process so the daily ceiling cannot mask a regression.
+      if (start.getUTCDate() === 1) {
+        const { day } = treasuryLimits;
+        t.after(() => {
+          treasuryLimits.day = day;
+        });
+        treasuryLimits.day = treasuryLimits.month + treasuryLimits.auto;
+      }
+      start.setUTCDate(1);
+    }
+    const former = 'former-predictor-club';
+    await db.club.create({ data: { id: former, slug: former, name: former } });
+    t.after(() => db.club.delete({ where: { id: former } }));
+    const attempt = {
+      clubId: former,
+      createdByUserId: 'admin',
+      conditionId: 'past',
+      marketId: 'past',
+      marketSlug: 'past',
+      targetOutcome: 'Yes',
+      targetTokenId: '1',
+      createdAt: start,
+      stakeTotal: '1100000',
+      status: 'SETTLED',
+    };
+    await db.predictionRound.createMany({
+      data: [
+        { ...attempt, id: 'ordinary-round' },
+        ...Array.from({ length: attempts - 2 }, (_, i) => ({
+          ...attempt,
+          id: 'predictor:past-' + i,
+        })),
+        { ...attempt, id: 'predictor:cancelled', status: 'CANCELLED' },
+      ],
+    });
+    const released = 'predictor:released';
+    await db.predictionRound.create({
+      data: {
+        ...attempt,
+        id: released,
+        createdAt: new Date(start.getTime() - 1),
+        stakeTotal: '0',
+        members: {
+          create: { userId: 'admin', orderStatus: 'RELEASED', commitAmount: '0', settledAt: start },
+        },
+      },
+    });
+    assert.equal((await reserve('preview')).status, 'PREVIEW');
+    // Moving just the released attempt over the boundary must consume the
+    // last slot even though its current stake and outstanding hold are zero.
+    await db.predictionRound.update({ where: { id: released }, data: { createdAt: start } });
+    assert.equal((await reserve()).status, 'SKIPPED');
+    assert.equal(await db.predictionRound.count({ where: { id } }), 0);
+    assert.equal(await db.ledgerEntry.count({ where: { predictionRoundId: id } }), 0);
+    assert.equal(await db.treasuryTransfer.count(), 0);
+  });
+}
+
+test('Chainworker refuses a revoked Predictor pin or stripped marker at release and before signing', async (t) => {
+  const { id, reserve, sufficient, wallet, pin, tradingPolicy, request, market } =
+    await tradingFixture(t, 85);
+  await sufficient();
+  assert.equal((await reserve()).status, 'RESERVED');
+  const round = await db.predictionRound.findUniqueOrThrow({ where: { id } });
+  const member = {
+    ...(await db.predictionRoundMember.findFirstOrThrow({
+      where: { predictionRoundId: id },
+      include: { user: true },
+    })),
+    clubWallet: wallet,
+  };
+  const scope = () => orderScope(db, round, member);
+  const claim = () => db.$transaction((tx) => orderScope(tx, round, member));
+  const expected = { scheduled: true, expectedProtocol: 'v1' };
+  // A locked claim must follow a successful market check for this attempt.
+  await assert.rejects(claim());
+  assert.deepEqual(await scope(), expected);
+  assert.deepEqual(await claim(), expected);
+  const description = market.description;
+  market.description = 'Changed settlement rules';
+  await assert.rejects(scope());
+  market.description = description;
+  const { payload } = await request();
+  const replace = (value) =>
+    db.predictionFundingRequest.update({ where: { id }, data: { payload: value } });
+  await scope();
+  await replace({ ...payload, rationale: 'Edited between pre-sign and submission' });
+  await assert.rejects(claim());
+  await replace(payload);
+  await scope();
+  tradingPolicy({ clubs: [{ ...pin, owner: getAddress(addr(11)) }] });
+  await assert.rejects(claim());
+  await assert.rejects(scope());
+  tradingPolicy();
+  await scope();
+  await db.ledgerEntry.updateMany({
+    where: { predictionRoundId: id, type: 'COMMIT' },
+    data: { metadata: Prisma.DbNull },
+  });
+  await assert.rejects(claim());
+  await assert.rejects(scope());
 });

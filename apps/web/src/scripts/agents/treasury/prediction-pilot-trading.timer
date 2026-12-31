@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for eligible funded Predictor matches every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=10s
+Unit=prediction-pilot-trading.service
+
+[Install]
+WantedBy=timers.target

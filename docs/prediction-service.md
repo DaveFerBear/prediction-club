@@ -10,6 +10,7 @@ TeaPaw feeds → Predictor → POST /api/internal/predictions → web log
          Polymarket search
 
 Validated submission → optional funding request → treasury worker → approved agent Safe
+Processed request → optional agent reservation → guarded Chainworker → Polymarket
 ```
 
 [Predictor entry point](../apps/predictor/src/index.ts) · [Web route](../apps/web/src/app/api/internal/predictions/route.ts) · [Shared request and market checks](../packages/shared/src/predictions.ts) · [Offline integration test](../tests/predictor/log-only.test.cjs)
@@ -214,10 +215,29 @@ Require a fresh, eligible prediction and fund only its shortfall after existing 
 
 Before activation, test denial for an undesignated first-party club, a third-party club with the agent as admin, a reused slug, a changed Safe, a member wallet and a revoked queued request. Test concurrent duplicates and budget exhaustion. Verify an approved case in dry run without signing or moving funds.
 
-## Before live trading
+## Predictor trading pilot
 
-The intended fan-club administrator is [the existing agent account](../apps/web/src/scripts/agents/shared.ts#L18), `predictionclubagent@gmail.com`. Funding its approved club wallet does not publish a prediction or trigger a trade.
+Only the club wallet of `predictionclubagent@gmail.com` participates. A member joining, funding a wallet or enabling a strategy cannot enroll the member in this pilot. The trading service has no tap credential. It checks processed funding requests every five minutes. A transfer receipt must be confirmed if a transfer was reserved. An already-funded Safe needs no transfer.
+
+### Activation and limits
+
+1. Verify the agent admin, original creator, X account, Turnkey owner, sole-owner Safe, token allowances, position approvals, API credentials and order eligibility. Confirm the funding and trading policies refer to exactly the same pilot destinations. Preserve the independent permissions for existing scheduled strategies.
+2. Start the [guarded executor](../apps/chainworker/src/controllers/scheduled-order.ts) first, with trading disabled. It must call `orderScope` before signing and again under the locked order claim. The older executor in this branch refuses Predictor rounds. A pilot host must retain the newer executor. The deployment script checks for its claim module and tests the guard before replacing the container.
+3. Mount only the root-managed `/etc/prediction-treasury/trading` directory at `/trading:ro` in Chainworker and the reservation runner. Set `PREDICTOR_TRADING_POLICY_FILE=/trading/policy.json` in both. Keep the treasury key, runner environment and funding files outside this directory. The [policy schema](../apps/chainworker/src/controllers/predictor-policy.ts) requires `enabled: true`, a UTC `enabledAt` and up to 16 unique club records. Each pins club, creator, slug, agent user, wallet, Safe, owner, X author ID and handle. Use a single agent user. Operator files use mode 0640 with a read-only service group. Replace the file atomically.
+4. Give the [reservation job](../apps/web/src/scripts/agents/trade-predictor.ts) read-only funding policy and origin mounts plus the keyless database and Polygon environment. From `apps/web`, run `node --import tsx src/scripts/agents/trade-predictor.ts --dry-run` and check the club count, UTC cutoff and failures. Only after approval, use `--execute` to create real reservations. Never load the web environment or the tap key. Both the X post and the web request must be at or after activation. Reactivating with a new cutoff excludes queued history.
+5. [Reservation](../apps/web/src/scripts/agents/predictor-trading.ts) serializes with funding. It verifies the live market, available balance and source before creating a single-member round and ledger hold in one transaction. The round ID equals the funding request ID. The [order guard](../apps/chainworker/src/controllers/predictor-order.ts) verifies that exact reservation, source, wallet, receipt and expiry before releasing an order. Only supported CTF v1 buys qualify.
+
+Funding and trading **each** have an independent 20 pUSD UTC daily and 300 pUSD calendar-month ceiling. A top-up covers only the shortfall up to 1.10 pUSD once per club per UTC day. Each club can reserve one trade per UTC day. Each attempt consumes the full 1.10 pUSD allowance, including a 1 pUSD fill-or-kill buy and at most 0.10 in fees. A cancellation, smaller fill cost, payout or change of roster never restores daily or monthly trading capacity. The two limits count transfers and commitments separately. A transfer moves collateral into a Safe and does not itself buy a position.
+
+### Operation on chainworker-qro
+
+- `prediction-treasury.timer` funds eligible requests. Only its oneshot service loads the host-encrypted systemd credential. It passes the key to the isolated funding container on stdin through a [credential adapter](../apps/web/src/scripts/agents/treasury/credential.cjs). This adapter refuses to sign unless all 16 automatic destinations are configured and the sender matches. Keep the key out of Docker configuration, image layers, journals, shared environment files and Git. A compromise of host root or the Docker daemon still puts this credential at risk.
+- `prediction-pilot-trading.timer` runs the keyless reservation service. Check both with `systemctl list-timers --all prediction-treasury.timer prediction-pilot-trading.timer` and `journalctl -u prediction-treasury.service -u prediction-pilot-trading.service`. A reservation is not a fill. Check the member order status and execution receipt separately.
+- The initial deployment keeps the existing full Chainworker image and mounts the three controller files from `/opt/prediction-pilot-16-v1` read-only. The reservation container uses the treasury image with the policy module and four agent scripts mounted from the same directory. A rebuilt treasury image includes those files. The [systemd templates and runner](../apps/web/src/scripts/agents/treasury/) use the rebuilt image with a service-supplied `PILOT_IMAGE` digest and default to dry run. Never roll back to an unguarded executor with pending Predictor orders.
+- **Stop new trading** by atomically replacing `trading/policy.json` with `{"enabled":false}` and running `sudo systemctl disable --now prediction-pilot-trading.timer`. Keep the policy directory mounted and inspect any pending reservations. This blocks future authorizations. It cannot recall a previously submitted order. Leave Chainworker running for reconciliation and settlement.
+- **Stop new transfers separately** by disabling the funding policy and stopping `prediction-treasury.timer`. Reconcile any signed payment by its existing transaction hash before retrying. Never delete the reservation or replay an earlier X post to test a deployment.
+
+## Follow-up
 
 - [ ] Review logged matches against source posts. Measure distinct seven-day resolutions per club, false positives, latency and cost per accepted match.
 - [ ] Automatically approve membership requests for public fan clubs. Preserve explicit trading consent. Keep [manual review](../apps/web/src/controllers/ApplicationController.ts#L132) until then. Prevent members who are still setting up or funding their wallets from blocking the entire club.
-- [ ] Before any live trades, enforce active administrator status, server-controlled stakes and limits, fresh market eligibility and durable duplicate protection under the club lock. Reuse the [existing creation transaction](../apps/web/src/controllers/PredictionRoundController.ts#L47) for the pending round, allocations and pUSD reservations. [Chainworker](../apps/chainworker/src/poll.ts#L108) would then fulfill eligible rounds. This requires a separate implementation and explicit activation.

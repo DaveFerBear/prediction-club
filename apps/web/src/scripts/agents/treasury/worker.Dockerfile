@@ -51,6 +51,7 @@ COPY packages/db/src/index.ts packages/db/src/
 COPY apps/web/tsconfig.json apps/web/
 COPY apps/web/src apps/web/src
 COPY apps/chainworker/src/controllers/order-eligibility.ts apps/chainworker/src/controllers/
+COPY apps/chainworker/src/controllers/predictor-policy.ts apps/chainworker/src/controllers/
 RUN chmod a+r package.json tsconfig.json apps/web/*.json packages/*/package.json \
     && chmod -R a+rX apps/web/src apps/chainworker/src packages/db/src packages/shared/dist
 WORKDIR /app/apps/web

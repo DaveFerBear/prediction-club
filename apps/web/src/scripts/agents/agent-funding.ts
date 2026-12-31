@@ -29,7 +29,7 @@ const ownership = parseAbi([
   'function getThreshold() view returns (uint256)',
 ]);
 
-async function checkOwner(client: Client, safe: Address, owner: Address) {
+export async function checkOwner(client: Client, safe: Address, owner: Address) {
   const [owners, threshold] = await Promise.all([
     client.readContract({ address: safe, abi: ownership, functionName: 'getOwners' }),
     client.readContract({ address: safe, abi: ownership, functionName: 'getThreshold' }),
@@ -40,7 +40,7 @@ async function checkOwner(client: Client, safe: Address, owner: Address) {
 
 // Use the operator identity, never the first member of a club or a supplied
 // recipient. Hold these rows through the decision, including the final file read.
-async function lockDestination(tx: Prisma.TransactionClient, approval: FundingApproval) {
+export async function lockDestination(tx: Prisma.TransactionClient, approval: FundingApproval) {
   const { clubId, agentUserId } = approval;
   await tx.$queryRaw`SELECT id FROM "Club" WHERE id=${clubId} FOR UPDATE`;
   await tx.$queryRaw`SELECT id FROM "User" WHERE id=${agentUserId} FOR UPDATE`;
@@ -90,7 +90,7 @@ async function lockDestination(tx: Prisma.TransactionClient, approval: FundingAp
   return { id: wallet.id, safe, owner, slug: wallet.club.slug };
 }
 
-async function lockRequest(
+export async function lockRequest(
   tx: Prisma.TransactionClient,
   intent: FundingIntent,
   approval: FundingApproval
@@ -105,7 +105,7 @@ async function lockRequest(
   return request;
 }
 
-function checkCurrent(approval: FundingApproval, expiresAt?: Date) {
+export function checkCurrent(approval: FundingApproval, expiresAt?: Date) {
   const current = authorizeFunding(approval);
   if (
     current.approvedAt !== approval.approvedAt ||

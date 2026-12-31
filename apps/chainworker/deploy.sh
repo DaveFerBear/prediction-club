@@ -134,7 +134,28 @@ if [ "$modes" != "settlement-only,full" ]; then
   echo "[deploy] Image does not advertise worker mode support. Build the current Dockerfile." >&2
   exit 1
 fi
-candidate="$(docker_cmd create --restart unless-stopped \
+# A pilot host must retain its operator policy across image upgrades. Never
+# give Chainworker access to the treasury credentials or funding directory.
+set --
+if docker_cmd container inspect "$service" >/dev/null 2>&1; then
+  policy="$(docker_cmd container inspect --format '{{range .Mounts}}{{if eq .Destination "/trading"}}{{.Source}}{{end}}{{end}}' "$service")"
+  if [ -n "$policy" ]; then
+    test "$policy" = /etc/prediction-treasury/trading
+    set -- --volume "$policy:/trading:ro" --group-add "$(id -g prediction-treasury)" \
+      --env PREDICTOR_TRADING_POLICY_FILE=/trading/policy.json
+    # Older images also advertise full mode, but lack the locked pre-submit
+    # claim. Exercise the scope guard before stopping a healthy worker.
+    docker_cmd run --rm --network none "$@" --entrypoint node "$image" --import tsx -e '
+      const assert = require("node:assert/strict");
+      const { orderScope } = require("./src/controllers/scheduled-order.ts");
+      assert.equal(typeof require("./src/controllers/order-accounting.ts").claimOrder, "function");
+      require("node:fs").accessSync(process.env.PREDICTOR_TRADING_POLICY_FILE, require("node:fs").constants.R_OK);
+      const tx = { ledgerEntry: { findFirst: async () => null } };
+      assert.rejects(orderScope(tx, {id: "predictor:invalid"}, {}), /Missing Predictor reservation/);
+    '
+  fi
+fi
+candidate="$(docker_cmd create "$@" --restart unless-stopped \
   --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   --env-file "$env_file" "$image")"
 rm -f "$env_file"
