@@ -1,4 +1,4 @@
-import { isAddressEqual, recoverMessageAddress } from 'viem';
+import { isAddress, isAddressEqual, recoverMessageAddress } from 'viem';
 import { verifyGoogleIdentity } from './turnkey-auth';
 import {
   withdrawalPayload,
@@ -592,12 +592,13 @@ function selectEndUser(users: TurnkeyUser[], email?: string): TurnkeyUser | null
   return users[0];
 }
 
-async function listWalletAccounts(organizationId: string): Promise<TurnkeyWalletAccount[]> {
+async function listWalletAccounts(
+  organizationId: string,
+  walletId?: string
+): Promise<TurnkeyWalletAccount[]> {
   const response = await turnkeyPost<{ accounts?: TurnkeyWalletAccount[] }>(
     '/public/v1/query/list_wallet_accounts',
-    {
-      organizationId,
-    }
+    { organizationId, walletId }
   );
   return response.accounts ?? [];
 }
@@ -627,8 +628,8 @@ async function createWallet(organizationId: string, walletName: string) {
   if (!walletId) {
     throw new Error('Turnkey create_wallet response missing wallet id');
   }
-  if (!walletAddress) {
-    throw new Error('Turnkey create_wallet response missing wallet address');
+  if (!walletAddress || !isAddress(walletAddress)) {
+    throw new Error('Turnkey create_wallet response missing a valid wallet address');
   }
 
   return { walletId, walletAddress };
@@ -678,12 +679,10 @@ export async function resolveTurnkeyIdentityFromOidcToken(
     throw new Error('Turnkey sub-organization does not contain a user');
   }
 
-  let accounts = await listWalletAccounts(turnkeySubOrgId);
-  if (accounts.length === 0) {
-    await createWallet(turnkeySubOrgId, 'Default Wallet');
-    accounts = await listWalletAccounts(turnkeySubOrgId);
-  }
-  const walletAddress = accounts[0]?.address;
+  const [firstAccount] = await listWalletAccounts(turnkeySubOrgId);
+  const walletAddress = firstAccount
+    ? firstAccount.address
+    : (await createWallet(turnkeySubOrgId, 'Default Wallet')).walletAddress;
 
   return {
     turnkeySubOrgId,
@@ -702,18 +701,20 @@ export async function createClubWalletForSubOrganization(input: {
   walletAccountId: string;
   walletId: string;
 }> {
-  const walletName = `Club ${input.clubId.slice(0, 8)} Wallet`;
+  const walletName = `Club ${input.clubId} Wallet`;
   const { walletId, walletAddress } = await createWallet(input.subOrganizationId, walletName);
-  const accounts = await listWalletAccounts(input.subOrganizationId);
-  const walletAccount =
-    accounts.find(
-      (account) => account.walletId === walletId && account.address === walletAddress
-    ) ??
-    accounts.find((account) => account.walletId === walletId) ??
-    null;
-
-  if (!walletAccount) {
-    throw new Error('Unable to find newly created wallet account');
+  // Turnkey paginates the organization-wide list. This wallet was created with
+  // exactly one Ethereum account, so scope the query before checking its identity.
+  const accounts = await listWalletAccounts(input.subOrganizationId, walletId);
+  const [walletAccount] = accounts;
+  if (
+    accounts.length !== 1 ||
+    walletAccount.walletId !== walletId ||
+    !walletAccount.walletAccountId?.trim() ||
+    !isAddress(walletAccount.address) ||
+    !isAddressEqual(walletAccount.address, walletAddress)
+  ) {
+    throw new Error('Unable to verify newly created wallet account');
   }
 
   return {
