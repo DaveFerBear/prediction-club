@@ -1,30 +1,46 @@
-import { setTimeout as sleep } from 'node:timers/promises';
-import type { PredictorAccount, SourcePost } from '@prediction-club/shared/predictions';
-import { parseHtml, parseRss, postedMillis, type FeedPage } from './teapaw-parse';
+import type { PredictorAccount } from '@prediction-club/shared/predictions';
+import { parseHtml, parseRss, postedMillis, type FeedPage, type FeedPost } from './teapaw-parse';
 
 const origin = 'https://www.teapaw.org';
 const minute = 60_000;
 const maxPages = 12;
 const maxBytes = 2 * 1024 * 1024;
 
+// A partial read can enqueue fresh, attributed posts without advancing the
+// last fully covered window. Resume a cursor only while the heads overlap.
+export type Recovery = {
+  head: string[];
+  until: number;
+  depth: number;
+  next: string;
+  recent: string[];
+  failures: number;
+  retryAfter: number;
+};
+
 export type FeedWindow = {
   since: number; // First activation or the 24-hour age limit, whichever is later.
   through: number;
   until: number;
   anchors: string[];
+  recovery?: Recovery;
+  resumeOnly?: boolean;
 };
-export type FeedRead = Pick<FeedPage, 'posts' | 'anchors'>;
+export type FeedRead = Pick<FeedPage, 'posts' | 'anchors'> & {
+  recovery?: Recovery;
+};
 
 export class FeedError extends Error {
   constructor(
     message: string,
-    readonly pauseUntil?: number
+    readonly pauseUntil?: number,
+    readonly status?: number
   ) {
     super(message);
   }
 }
 
-function cooldown(header: string | null) {
+export function cooldown(header: string | null) {
   const now = Date.now();
   const retry =
     header && /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header ?? '');
@@ -50,6 +66,10 @@ export async function readPublic(url: URL, signal: AbortSignal): Promise<string>
     await body?.cancel();
     throw new FeedError('http_' + status);
   }
+  return readLimited(body);
+}
+
+export async function readLimited(body: ReadableStream<Uint8Array>): Promise<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let text = '';
@@ -67,23 +87,9 @@ export async function readPublic(url: URL, signal: AbortSignal): Promise<string>
   }
 }
 
-export function createReader(signal: AbortSignal, log?: Log) {
-  // One reader shared across all accounts, fallback pages and scans.
-  let next = 0;
-  return async (url: URL) => {
-    if (next > Date.now()) await sleep(next - Date.now(), undefined, { signal });
-    signal.throwIfAborted();
-    next = Date.now() + 8_000;
-    // Timestamp the RSS request after the shared throttle. Never log URLs or post text.
-    if (url.pathname.endsWith('/with_replies/rss')) {
-      log?.('rss_request', { handle: url.pathname.split('/')[1] });
-    }
-    return readPublic(url, signal);
-  };
-}
-
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
+// Retained for offline comparisons with archived RSS/HTML runs only.
 // Always revisit the entire visible feed. A cached item may first surface long
 // after its publication timestamp. The durable seen set removes duplicates.
 export async function readTimeline(
@@ -95,7 +101,7 @@ export async function readTimeline(
   const { handle, authorId } = account;
   if (!/^[a-zA-Z0-9_]{1,15}$/.test(handle)) throw new FeedError('invalid_handle');
   const path = '/' + handle + '/with_replies';
-  const posts = new Map<string, SourcePost>();
+  const posts = new Map<string, FeedPost>();
   const previous = new Set(window.anchors);
   const anchors = new Set<string>();
   // The last response may itself have been stale. Reach the newest post
@@ -114,7 +120,11 @@ export async function readTimeline(
     }
     for (const post of page.posts) {
       const time = Date.parse(post.source.postedAt);
-      if (time >= window.since && time < window.until) posts.set(post.source.postId, post);
+      if (time < window.since || time >= window.until) continue;
+      const id = post.source.postId;
+      // HTML recovery can omit the reply marker present in the overlapping RSS item.
+      if (posts.get(id)?.isReply) post.isReply = true;
+      posts.set(id, post);
     }
     return { overlaps, reached };
   }

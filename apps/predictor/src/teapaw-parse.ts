@@ -2,7 +2,8 @@ import type { PredictorAccount, SourcePost } from '@prediction-club/shared/predi
 import { load, type CheerioAPI } from 'cheerio';
 import { SaxesParser } from 'saxes';
 
-export type FeedPage = { posts: SourcePost[]; anchors: string[]; next?: string };
+export type FeedPost = SourcePost & { isReply?: boolean };
+export type FeedPage = { posts: FeedPost[]; anchors: string[]; next?: string };
 
 const origin = 'https://www.teapaw.org';
 

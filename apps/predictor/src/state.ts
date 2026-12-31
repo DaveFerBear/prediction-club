@@ -1,3 +1,4 @@
+import type { Recovery } from './teapaw';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PredictionSubmission } from '@prediction-club/shared/predictions';
@@ -30,12 +31,16 @@ export type State = {
       nextPoll?: number;
       pollMinutes?: number;
       retryAfter?: number;
+      failures?: number;
+      recovery?: Recovery;
       reactivated?: true;
       anchors?: string[];
     }
   >;
   inbox: Post[];
+  // Preserve the anonymous RSS reader's legacy deadline across a rollback.
   feedPauseUntil?: number;
+  jsonPauseUntil?: number;
   seen: Record<string, number>;
   calls: Record<string, { predictionId: string; outcome: string; marketId: string; ends: number }>;
   jobs: Job[];

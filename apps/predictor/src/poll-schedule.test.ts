@@ -242,3 +242,156 @@ test('a backlog of older routine reads cannot displace due priority accounts', a
   await scan(35);
   assert.deepEqual(visits.slice(66), ['65', '66']);
 });
+
+test('independent recovery gives four simultaneous gaps fair turns, persists and preserves cadence', async () => {
+  const { store, deps, scan } = setup(Array(5).fill(1440));
+  const visits: string[] = [];
+  const heads: string[] = [];
+  deps.fetchPosts = async (account, window) => {
+    const { authorId } = account;
+    if (window.resumeOnly) {
+      visits.push(authorId);
+      assert.equal(window.recovery?.next, 'next');
+      return { posts: [], anchors: ['3'] };
+    }
+    heads.push(authorId);
+    return {
+      posts: [
+        {
+          source: { ...account, postId: account.authorId, postedAt: iso(start) },
+          text: 'Launch tomorrow!',
+        },
+      ],
+      anchors: ['3'],
+      recovery: {
+        head: ['3'],
+        next: 'next',
+        recent: [],
+        failures: 0,
+        depth: 0,
+        retryAfter: 0,
+        until: window.until,
+      },
+    };
+  };
+  await scan(0);
+  await scan(25);
+  assert.equal(store.state.inbox.length, 5);
+  store.state = structuredClone(store.state);
+  for (const cursor of Object.values(store.state.accounts)) {
+    assert.equal(cursor.recovery?.next, 'next');
+    assert.equal(cursor.through, start);
+    assert.equal(cursor.pending, undefined);
+  }
+  await scan(30);
+  assert.equal(visits.length, 3);
+  await scan(35);
+  assert.equal(new Set(visits).size, 5);
+  assert.equal(heads.length, 5);
+  assert.equal(store.state.inbox.length, 5);
+  for (const cursor of Object.values(store.state.accounts)) {
+    assert.equal(cursor.recovery, undefined);
+    assert.equal(cursor.pending, start + 25 * minute - 15000);
+    assert.equal(cursor.nextPoll, start + 265 * minute);
+  }
+});
+
+test('a continuation 429 persists without dropping recent posts or retrying the head', async () => {
+  const { store, deps, scan } = setup([20, 20]);
+  let calls = 0;
+  deps.fetchPosts = async (account, window) => {
+    calls++;
+    if (window.resumeOnly) throw new FeedError('rate_limited', start + 60 * minute, 429);
+    return {
+      posts: [
+        {
+          source: { ...account, postId: account.authorId, postedAt: iso(start) },
+          text: 'Launch tomorrow!',
+        },
+      ],
+      anchors: [],
+      recovery: {
+        head: [],
+        next: 'next',
+        recent: [],
+        depth: 0,
+        until: window.until,
+        failures: 0,
+        retryAfter: 0,
+      },
+    };
+  };
+  await scan(0);
+  await scan(10);
+  await scan(15);
+  store.state = structuredClone(store.state);
+  await scan(40);
+  assert.equal(calls, 3);
+  assert.equal(store.state.inbox.length, 2);
+  assert.equal(store.state.jsonPauseUntil, start + 60 * minute);
+});
+
+test('unending distinct cursors stop at twelve extra pages and preserve the last good window', async () => {
+  const { store, deps, scan } = setup([1440]);
+  let requests = 0;
+  deps.fetchPosts = async (_, window) => {
+    requests++;
+    return {
+      posts: [],
+      anchors: [],
+      recovery: {
+        head: [],
+        next: 'c' + requests,
+        recent: [],
+        depth: requests - 1,
+        until: window.until,
+        failures: 0,
+        retryAfter: 0,
+      },
+    };
+  };
+  await scan(0);
+  for (let t = 5; t <= 360; t += 5) await scan(t);
+  assert.equal(requests, 13);
+  assert.equal(store.state.accounts['1'].through, start);
+  assert.equal(store.state.accounts['1'].pending, undefined);
+  assert.equal(store.state.accounts['1'].recovery?.next, 'c13');
+});
+
+test('a permanently failing daily feed backs off independently and never loops 34 times a day', async () => {
+  const { store, deps, scan } = setup([1440, 20]);
+  let failures = 0;
+  deps.fetchPosts = async ({ authorId }) => {
+    if (authorId === '1') {
+      failures++;
+      throw new FeedError('forbidden', undefined, 403);
+    }
+    return { posts: [], anchors: [] };
+  };
+  await scan(0);
+  for (let t = 5; t <= 1440; t += 5) await scan(t);
+  assert.equal(failures, 6);
+  assert.equal(store.state.jsonPauseUntil, undefined);
+  assert.ok(store.state.accounts['2'].pending! > start + 1400 * minute);
+});
+
+test('48-hour replay keeps all active production tiers and one checkpoint through restart', async () => {
+  const { store, reads, intervals, scan } = setup([
+    ...Array(10).fill(20),
+    ...Array(38).fill(40),
+    ...Array(877).fill(240),
+    ...Array(64).fill(1440),
+    ...Array(11).fill(0),
+  ]);
+  for (let t = 0; t <= 2880; t += 5) {
+    if (t === 1440) store.state = structuredClone(store.state);
+    await scan(t);
+  }
+  assert.equal(reads.size, 989);
+  assert.equal(
+    [...reads.values()].reduce((a, b) => a + b, 0),
+    14828
+  );
+  for (const [id, minutes] of intervals)
+    assert.equal(reads.get(id), minutes ? 2880 / minutes : undefined);
+});
