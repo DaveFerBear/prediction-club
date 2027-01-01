@@ -15,6 +15,7 @@ export type CtfMarket = {
   acceptingOrders: boolean;
   tokens: CtfToken[];
   winner: CtfToken | null;
+  split?: true;
   resolvedAt: Date | null;
 };
 
@@ -110,8 +111,19 @@ export function parseCtfMarket(
     throw new Error('Conflicting CLOB outcome tokens');
   }
   const winners = tokens.filter((token) => token.winner);
-  if (winners.length > 1 || value.is_50_50_outcome === true) {
-    throw new Error('Split CLOB outcomes require manual review');
+  const split = value.is_50_50_outcome === true;
+  if (
+    winners.length > 1 ||
+    tokens.some((t) => t.outcome === '50/50') ||
+    (value.is_50_50_outcome != null && typeof value.is_50_50_outcome !== 'boolean') ||
+    (split &&
+      (operation !== 'settle' ||
+        !value.version ||
+        !value.closed ||
+        value.accepting_orders ||
+        winners.length !== 0))
+  ) {
+    throw new Error('Ambiguous CLOB outcome');
   }
   const disputed = [
     value.status,
@@ -121,7 +133,8 @@ export function parseCtfMarket(
     value.uma_resolution_status,
   ].some((status) => typeof status === 'string' && /disput|propos/i.test(status));
   // A closed book or a 0/1 price is not evidence of a finalized payout.
-  const winner = value.closed && !value.accepting_orders && !disputed ? (winners[0] ?? null) : null;
+  const final = value.closed && !value.accepting_orders && !disputed;
+  const winner = final ? (winners[0] ?? null) : null;
   const date = value.resolved_at ?? value.resolvedAt ?? value.resolutionDate;
   const resolvedAt = typeof date === 'string' ? new Date(date) : null;
   return {
@@ -133,7 +146,11 @@ export function parseCtfMarket(
     acceptingOrders: value.accepting_orders,
     tokens,
     winner,
-    resolvedAt: winner && resolvedAt && Number.isFinite(resolvedAt.getTime()) ? resolvedAt : null,
+    ...(final && split ? { split: true as const } : {}),
+    resolvedAt:
+      final && (winner || split) && resolvedAt && Number.isFinite(resolvedAt.getTime())
+        ? resolvedAt
+        : null,
   };
 }
 

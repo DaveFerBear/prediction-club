@@ -234,7 +234,8 @@ export async function runOnce(
         (member) => market.redeemWinningPosition({ round, member, resolution }),
         db.saveRedemption,
         'live',
-        (member, receipt) => market.verifySavedRedemption({ round, member, resolution, receipt })
+        (member, receipt) => market.verifySavedRedemption({ round, member, resolution, receipt }),
+        resolution.split
       );
 
       await db.settleRound(
@@ -243,6 +244,7 @@ export async function runOnce(
         payouts,
         {
           outcome: resolvedOutcome,
+          split: resolution.split,
           resolvedAt: resolution.resolvedAt ?? round.resolvedAt,
         },
         { payoutSource: 'polymarket-redemption' }

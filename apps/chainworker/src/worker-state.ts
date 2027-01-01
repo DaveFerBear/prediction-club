@@ -32,10 +32,19 @@ export async function recordHeartbeat(failures: number, path = '/tmp/chainworker
 
 export type Redemption = {
   asset: 'pUSD';
+  split?: true;
   payoutAmount: string;
   redemptionTxHash: string;
   redeemedAt: Date;
 };
+
+// Contract arithmetic is in integer base units. A half-share remainder
+// rounds down. Never submit a claim with no verifiable cash credit.
+export function payoutForShares(shares: bigint, split: boolean): bigint {
+  const amount = split ? shares / 2n : shares;
+  if (amount <= 0n) throw new Error('No positive redemption payout');
+  return amount;
+}
 
 // A historical round can already have legacy payouts. Only this explicit marker
 // distinguishes a verified pUSD checkpoint from an older USDC.e receipt.
@@ -77,7 +86,8 @@ export async function redeemMembers(
   redeem: (member: RoundMember) => Promise<Redemption | null>,
   save: (memberId: string, redemption: Redemption) => Promise<void>,
   mode: RedemptionMode = 'live',
-  verifySaved?: (member: RoundMember, receipt: Redemption) => Promise<void>
+  verifySaved?: (member: RoundMember, receipt: Redemption) => Promise<void>,
+  split = false
 ): Promise<MemberPayout[]> {
   const payouts: MemberPayout[] = [];
   const errors: unknown[] = [];
@@ -85,6 +95,7 @@ export async function redeemMembers(
     try {
       let receipt = savedRedemption(member, mode);
       if (receipt) {
+        if (split) receipt.split = true;
         // Older checkpoints were written on the first mined receipt, before
         // finality was enforced. Verify them before issuing a credit.
         if (mode === 'historical' || !member.settledAt) {
@@ -97,6 +108,7 @@ export async function redeemMembers(
         if (!receipt || !receipt.redemptionTxHash || BigInt(receipt.payoutAmount) <= 0n) {
           throw new Error('No verified payout for winning position');
         }
+        if ((receipt.split === true) !== split) throw new Error('Receipt payout type changed');
         await save(member.id, receipt);
       }
       payouts.push({

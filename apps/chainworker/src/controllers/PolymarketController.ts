@@ -24,9 +24,10 @@ import { assertBuyScope, ClosedMarketError, scheduledPrincipal, submitCtfBuy } f
 import {
   redemptionCall,
   redemptionTarget,
-  verifyV2Winner,
-  verifyWinningToken,
+  verifyV2Payout,
+  verifyCtfPayout,
 } from './ctf-redemption';
+import { payoutForShares, type Redemption } from '../worker-state';
 import { redeemViaRelay, verifyPosition } from './redemption-attempt';
 import { assertSafeOwner } from './safe-owner';
 import { createPrivateKey, createSign } from 'crypto';
@@ -68,13 +69,6 @@ const P256_A = P256_MODULUS - 3n;
 const P256_B = BigInt('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b');
 
 export type MarketResolution = { isResolved: boolean } & SettledMarketResolution;
-
-type RedemptionResult = {
-  asset: 'pUSD';
-  payoutAmount: string;
-  redemptionTxHash: string;
-  redeemedAt: Date;
-};
 
 type MarketResolutionDetails = MarketResolution & {
   protocol: CtfMarket['protocol'];
@@ -705,26 +699,36 @@ export class PolymarketController {
 
   static async fetchMarketResolutionDetails(conditionId: string): Promise<MarketResolutionDetails> {
     const market = await fetchCtfMarket(conditionId, 'settle');
-    if (market.winner) {
-      const loser = market.tokens.find((token) => !token.winner);
-      if (!loser) throw new Error('Missing losing position');
+    if (market.winner || market.split) {
+      const first = market.winner ?? market.tokens[0];
+      const other = market.tokens.find((token) => token.tokenId !== first.tokenId);
+      if (!other) throw new Error('Missing opposite position');
       const client = createPolymarketPublicClient();
       if (market.protocol === 'v2') {
-        await verifyV2Winner(client, conditionId, market.winner.tokenId, loser.tokenId);
-      } else {
-        await verifyWinningToken(
+        await verifyV2Payout(
           client,
           conditionId,
-          market.winner.tokenId,
+          first.tokenId,
+          other.tokenId,
+          1_000_000n,
+          market.split
+        );
+      } else {
+        await verifyCtfPayout(
+          client,
+          conditionId,
+          first.tokenId,
           market.negRisk,
-          loser.tokenId
+          other.tokenId,
+          market.split
         );
       }
     }
     return {
       protocol: market.protocol,
-      isResolved: market.winner !== null,
-      outcome: market.winner?.outcome ?? null,
+      isResolved: market.winner !== null || market.split === true,
+      outcome: market.split ? '50/50' : (market.winner?.outcome ?? null),
+      ...(market.split ? { split: true as const } : {}),
       resolvedAt: market.resolvedAt,
       winnerTokenId: market.winner?.tokenId ?? null,
       tokens: market.tokens,
@@ -736,23 +740,39 @@ export class PolymarketController {
     const details = await this.fetchMarketResolutionDetails(conditionId);
     return {
       isResolved: details.isResolved,
+      ...(details.split ? { split: true as const } : {}),
       outcome: details.outcome,
       resolvedAt: details.resolvedAt,
     };
   }
 
   static isWinningResolution(
-    round: Pick<PendingRound, 'targetOutcome' | 'targetTokenId' | 'outcome'>,
+    round: Pick<PendingRound, 'targetOutcome' | 'targetTokenId' | 'outcome' | 'status'>,
     resolution: MarketResolutionDetails
   ): boolean {
-    if (!resolution.isResolved || !resolution.winnerTokenId || !resolution.outcome) {
+    if (
+      !resolution.isResolved ||
+      !resolution.outcome ||
+      (resolution.split
+        ? resolution.outcome !== '50/50' ||
+          resolution.winnerTokenId !== null ||
+          resolution.tokens.some((token) => token.winner)
+        : !resolution.winnerTokenId || resolution.outcome === '50/50')
+    ) {
       throw new Error('Cannot settle without a confirmed CLOB winner');
     }
     assertCtfOutcome(resolution.tokens, round.targetTokenId, round.targetOutcome);
+    if (
+      resolution.split &&
+      round.outcome !== '50/50' &&
+      !(round.status === 'SETTLED' && round.outcome === null)
+    ) {
+      throw new Error('Stored resolution does not confirm this split');
+    }
     if (round.outcome && normalizeLabel(round.outcome) !== normalizeLabel(resolution.outcome)) {
       throw new Error('Stored resolution differs from the latest CLOB winner');
     }
-    return resolution.winnerTokenId === round.targetTokenId;
+    return resolution.split === true || resolution.winnerTokenId === round.targetTokenId;
   }
 
   static async getWinningPositionBalance(params: {
@@ -761,6 +781,22 @@ export class PolymarketController {
     resolution: MarketResolutionDetails;
   }): Promise<bigint> {
     const safeAddress = normalizeAddressValue(this.getFunderAddress(params.member));
+    // Both CTF index sets are swept in one call. On a split, the other
+    // position also pays out, so it must never be credited to this round.
+    if (params.resolution.split && params.resolution.protocol === 'v1') {
+      const opposite = params.resolution.tokens.find(
+        (t) => t.tokenId !== params.round.targetTokenId
+      );
+      if (
+        !opposite ||
+        (await readPositionBalance({
+          walletAddress: safeAddress,
+          tokenId: opposite.tokenId,
+          protocol: 'v1',
+        })) !== 0n
+      )
+        throw new Error('Ambiguous opposite position on split market');
+    }
     return readPositionBalance({
       walletAddress: safeAddress,
       tokenId: params.round.targetTokenId,
@@ -772,7 +808,7 @@ export class PolymarketController {
     round: PendingRound;
     member: RoundMember;
     resolution: MarketResolutionDetails;
-    receipt: RedemptionResult;
+    receipt: Redemption;
   }) {
     const { round, member, resolution, receipt } = params;
     const hash = receipt.redemptionTxHash;
@@ -780,7 +816,9 @@ export class PolymarketController {
     if (
       !validHash(hash) ||
       !this.isWinningResolution(round, resolution) ||
-      (member.filledShares != null && member.filledShares !== receipt.payoutAmount)
+      (member.filledShares != null &&
+        payoutForShares(BigInt(member.filledShares), !!resolution.split).toString() !==
+          receipt.payoutAmount)
     )
       throw new Error('Unexpected saved redemption');
     const target = redemptionTarget(
@@ -790,19 +828,25 @@ export class PolymarketController {
       member.filledShares
     );
     const finalized = await finalizedReceipt(createPolymarketPublicClient(), hash);
-    verifyPosition(finalized, {
-      safe,
-      tokenId: round.targetTokenId,
-      amount: receipt.payoutAmount,
-      adapter: redemptionCall(round.conditionId, target).to,
-    });
+    const actual = verifyPosition(
+      finalized,
+      {
+        safe,
+        tokenId: round.targetTokenId,
+        amount: member.filledShares ?? (resolution.split ? null : receipt.payoutAmount),
+        adapter: redemptionCall(round.conditionId, target).to,
+      },
+      resolution.split
+    );
+    if (actual.toString() !== receipt.payoutAmount)
+      throw new Error('Saved payout differs from the receipt');
   }
 
   static async redeemWinningPosition(params: {
     round: PendingRound;
     member: RoundMember;
     resolution: MarketResolutionDetails;
-  }): Promise<RedemptionResult | null> {
+  }): Promise<Redemption | null> {
     const { round, member, resolution } = params;
     if (!this.isWinningResolution(round, resolution)) {
       throw new Error('Cannot redeem a losing position');
@@ -831,29 +875,28 @@ export class PolymarketController {
     let positionBalance: bigint | null = null;
     let nonce: bigint | null = null;
     if (member.redemptionAttempt == null) {
+      const opposite = resolution.tokens.find((t) => t.tokenId !== round.targetTokenId);
       if (target.protocol === 'v2') {
-        const loser = resolution.tokens.find((token) => !token.winner);
-        if (!loser) throw new Error('Missing losing V2 position');
-        await verifyV2Winner(
+        if (!opposite) throw new Error('Missing opposite V2 position');
+        await verifyV2Payout(
           publicClient,
           round.conditionId,
           target.tokenId,
-          loser.tokenId,
-          target.amount
+          opposite.tokenId,
+          target.amount,
+          resolution.split
         );
       } else {
-        await verifyWinningToken(
+        await verifyCtfPayout(
           publicClient,
           round.conditionId,
           round.targetTokenId,
-          target.negRisk
+          target.negRisk,
+          resolution.split ? opposite?.tokenId : undefined,
+          resolution.split
         );
       }
-      positionBalance = await readPositionBalance({
-        walletAddress: safeAddress,
-        tokenId: round.targetTokenId,
-        protocol: target.protocol,
-      });
+      positionBalance = await this.getWinningPositionBalance({ round, member, resolution });
       if (positionBalance <= 0n) {
         return null;
       }
@@ -897,6 +940,7 @@ export class PolymarketController {
       safe: safeAddress,
       nonce,
       target,
+      split: resolution.split,
       relay: relayClient,
       positionBalance,
       getReceipt: (hash) => finalizedReceipt(publicClient, hash),

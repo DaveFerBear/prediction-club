@@ -40,7 +40,16 @@ test('a losing Yes in a CTF negative-risk market is finalized only with an expli
   let second = 1;
   let loser = 123;
   let negRisk = true;
+  let split = false;
   t.mock.method(globalThis, 'fetch', async (_url: string, init?: RequestInit) => {
+    if (!init?.body && split)
+      return Response.json({
+        ...closed,
+        neg_risk: negRisk,
+        version: 'v1',
+        is_50_50_outcome: true,
+        tokens: closed.tokens.map((t) => ({ ...t, winner: false, price: 0.5 })),
+      });
     if (!init?.body) return Response.json({ ...closed, neg_risk: negRisk });
     const { method, id, params } = JSON.parse(String(init.body));
     if (method === 'eth_chainId') return Response.json({ id, jsonrpc: '2.0', result: '0x89' });
@@ -86,7 +95,12 @@ test('a losing Yes in a CTF negative-risk market is finalized only with an expli
   });
   const resolution = await PolymarketController.fetchMarketResolutionDetails(conditionId);
   assert.equal(resolution.outcome, 'No');
-  const round = { targetTokenId: '123', targetOutcome: 'Yes', outcome: null };
+  const round = {
+    targetTokenId: '123',
+    targetOutcome: 'Yes',
+    outcome: null,
+    status: 'RESOLVED' as const,
+  };
   assert.equal(PolymarketController.isWinningResolution(round, resolution), false);
   assert.throws(() =>
     PolymarketController.isWinningResolution({ ...round, outcome: 'Yes' }, resolution)
@@ -105,6 +119,29 @@ test('a losing Yes in a CTF negative-risk market is finalized only with an expli
   await assert.rejects(read(), /does not match/);
   second = 1;
   await assert.rejects(read(), /No unique/);
+  split = true;
+  const tied = await read();
+  assert.equal(tied.split, true);
+  assert.throws(() => PolymarketController.isWinningResolution(round, tied));
+  assert.throws(() =>
+    PolymarketController.isWinningResolution({ ...round, outcome: '50/50 ' }, tied)
+  );
+  assert.equal(
+    PolymarketController.isWinningResolution({ ...round, status: 'SETTLED' }, tied),
+    true
+  );
+  assert.equal(
+    PolymarketController.isWinningResolution(
+      { ...round, status: 'SETTLED', targetTokenId: '456', targetOutcome: 'No' },
+      tied
+    ),
+    true
+  );
+  loser = 999;
+  await assert.rejects(read(), /Split tokens/);
+  loser = 123;
+  first = 2;
+  await assert.rejects(read(), /No confirmed equal/);
 });
 
 test('market lookups distinguish HTTP errors from unresolved markets', async (t) => {

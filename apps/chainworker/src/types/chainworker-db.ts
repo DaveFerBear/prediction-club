@@ -66,6 +66,7 @@ export type RoundMember = Prisma.PredictionRoundMemberGetPayload<{
 };
 
 export type MemberPayout = Pick<PredictionRoundMember, 'userId' | 'payoutAmount'> & {
+  split?: true;
   asset?: 'pUSD' | 'USDC.e';
   pnlAmount?: PredictionRoundMember['pnlAmount'];
   redeemedAmount?: PredictionRoundMember['redeemedAmount'];
@@ -92,4 +93,4 @@ export type MemberOrder = Pick<PredictionRoundMember, 'orderId'> &
     >
   >;
 
-export type MarketResolution = Pick<PredictionRound, 'outcome' | 'resolvedAt'>;
+export type MarketResolution = Pick<PredictionRound, 'outcome' | 'resolvedAt'> & { split?: true };

@@ -18,7 +18,7 @@ import {
   type TransactionReceipt,
 } from 'viem';
 import type { PendingRound, RoundMember } from '../types/chainworker-db';
-import type { Redemption } from '../worker-state';
+import { payoutForShares, type Redemption } from '../worker-state';
 import {
   positionModule,
   redeemedPusd,
@@ -37,6 +37,7 @@ type Attempt = {
   conditionId: string;
   tokenId: string;
   adapter: Address;
+  split?: true;
   amount: string;
   safeHash?: Hex;
   relayId?: string;
@@ -45,7 +46,7 @@ type Attempt = {
 
 function readAttempt(
   value: Prisma.JsonValue,
-  expected: Pick<Attempt, 'safe' | 'conditionId' | 'tokenId' | 'adapter'>
+  expected: Pick<Attempt, 'safe' | 'conditionId' | 'tokenId' | 'adapter' | 'split'>
 ): Attempt {
   if (
     !value ||
@@ -55,6 +56,7 @@ function readAttempt(
     value.conditionId !== expected.conditionId ||
     value.tokenId !== expected.tokenId ||
     value.adapter !== expected.adapter ||
+    value.split !== expected.split ||
     typeof value.amount !== 'string' ||
     !/^[1-9]\d*$/.test(value.amount) ||
     typeof value.metadata !== 'string' ||
@@ -70,7 +72,13 @@ function readAttempt(
 
 // One Router.redeem pulls exactly one position into its module, which burns
 // those same units. A merge, transfer to a third party or extra debit fails.
-function verifyV2Burn(receipt: TransactionReceipt, safe: Address, token: bigint, amount: bigint) {
+function verifyV2Burn(
+  receipt: TransactionReceipt,
+  safe: Address,
+  token: bigint,
+  amount: bigint,
+  split: boolean
+) {
   const module = positionModule(token);
   const transfers = parseEventLogs({
     abi: erc1155Abi,
@@ -96,13 +104,14 @@ function verifyV2Burn(receipt: TransactionReceipt, safe: Address, token: bigint,
     if (ids.length !== 1 || values.length !== 1 || ids[0] !== token || values[0] !== amount)
       throw new Error('Unexpected V2 redemption position or amount');
   }
-  return redeemedPusd(receipt, safe, amount, 'v2');
+  return redeemedPusd(receipt, safe, payoutForShares(amount, split), 'v2');
 }
 
 // A transfer of pUSD alone cannot identify which market the Safe redeemed.
 export function verifyPosition(
   receipt: TransactionReceipt,
-  attempt: Pick<Attempt, 'safe' | 'safeHash' | 'tokenId' | 'amount' | 'adapter'>
+  attempt: Pick<Attempt, 'safe' | 'safeHash' | 'tokenId' | 'adapter'> & { amount: string | null },
+  split = false
 ) {
   const success = toEventSelector('ExecutionSuccess(bytes32,uint256)');
   const failure = toEventSelector('ExecutionFailure(bytes32,uint256)');
@@ -126,7 +135,8 @@ export function verifyPosition(
     throw new Error('Unexpected Safe redemption execution or gas payment');
   const token = BigInt(attempt.tokenId);
   if (isAddressEqual(attempt.adapter, contracts.router)) {
-    return verifyV2Burn(receipt, attempt.safe, token, BigInt(attempt.amount));
+    if (!attempt.amount) throw new Error('Missing V2 fill');
+    return verifyV2Burn(receipt, attempt.safe, token, BigInt(attempt.amount), split);
   }
   const outgoing = parseEventLogs({
     abi: erc1155Abi,
@@ -138,17 +148,22 @@ export function verifyPosition(
     if (!isAddressEqual(event.args.from, attempt.safe)) continue;
     if (!isAddressEqual(event.args.operator, attempt.adapter))
       throw new Error('Unexpected operator for redeemed position');
-    if (event.eventName === 'TransferSingle') {
-      if (event.args.id === token) consumed += event.args.value;
-    } else {
-      for (const [i, id] of event.args.ids.entries()) {
-        if (id === token) consumed += event.args.values[i];
-      }
+    const [ids, values] =
+      event.eventName === 'TransferSingle'
+        ? [[event.args.id], [event.args.value]]
+        : [event.args.ids, event.args.values];
+    if (ids.length !== values.length) throw new Error('Invalid CTF position debit');
+    for (const [i, id] of ids.entries()) {
+      if (id === token) consumed += values[i];
+      else if (split && values[i] !== 0n)
+        throw new Error('Unexpected opposite position in split redemption');
     }
   }
-  if (consumed !== BigInt(attempt.amount))
+  // A saved legacy split may have no original fill quantity. Reconstruct
+  // it from the actual debit, never by doubling the rounded payout.
+  if (attempt.amount === null ? !split || !!attempt.safeHash : consumed !== BigInt(attempt.amount))
     throw new Error('Unexpected redeemed position, review required');
-  return redeemedPusd(receipt, attempt.safe, consumed);
+  return redeemedPusd(receipt, attempt.safe, payoutForShares(consumed, split));
 }
 
 export async function redeemViaRelay(input: {
@@ -156,6 +171,7 @@ export async function redeemViaRelay(input: {
   member: RoundMember;
   safe: Address;
   target: RedemptionTarget;
+  split?: true;
   nonce: bigint | null;
   relay: RelayClient;
   positionBalance: bigint | null;
@@ -173,6 +189,7 @@ export async function redeemViaRelay(input: {
     conditionId: round.conditionId,
     tokenId: round.targetTokenId,
     adapter: call.to,
+    ...(input.split ? { split: true as const } : {}),
   };
 
   // Compare-and-set all progress, including the claim before any relay POST.
@@ -193,6 +210,7 @@ export async function redeemViaRelay(input: {
         predictionRound: {
           clubId: round.clubId,
           status: round.status,
+          ...(input.split ? { outcome: round.outcome } : {}),
           settledAt: round.settledAt,
           conditionId: round.conditionId,
           targetTokenId: round.targetTokenId,
@@ -212,6 +230,7 @@ export async function redeemViaRelay(input: {
   if (member.redemptionAttempt == null) {
     if (!positionBalance || positionBalance <= 0n || nonce === null)
       throw new Error('No redeemable position');
+    payoutForShares(positionBalance, !!input.split);
     if (member.filledShares != null && member.filledShares !== positionBalance.toString())
       throw new Error('Safe position conflicts with confirmed shares');
     const { clubId } = round;
@@ -275,6 +294,12 @@ export async function redeemViaRelay(input: {
   } else {
     attempt = readAttempt(member.redemptionAttempt, identity);
     if (
+      input.split &&
+      (!attempt.safeHash ||
+        (member.filledShares !== null && member.filledShares !== attempt.amount))
+    )
+      throw new Error('Inconsistent split redemption checkpoint');
+    if (
       target.protocol === 'v2' &&
       (!attempt.safeHash || attempt.amount !== target.amount.toString())
     )
@@ -320,7 +345,8 @@ export async function redeemViaRelay(input: {
   const receipt = await input.getReceipt(hash);
   return {
     asset: 'pUSD',
-    payoutAmount: verifyPosition(receipt, attempt).toString(),
+    payoutAmount: verifyPosition(receipt, attempt, input.split).toString(),
+    ...(input.split ? { split: true as const } : {}),
     redemptionTxHash: hash,
     redeemedAt: new Date(),
   };

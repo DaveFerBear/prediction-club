@@ -1,4 +1,4 @@
-import { pendingRepair, type Redemption } from '../worker-state';
+import { payoutForShares, pendingRepair, type Redemption } from '../worker-state';
 import { prisma, Prisma } from '@prediction-club/db';
 import { validHash } from './finalized-receipt';
 import { requireCommittedSafe, requireExclusivePosition } from './redemption-claims';
@@ -55,6 +55,50 @@ async function requireNoPendingRedemptions(tx: Prisma.TransactionClient, roundId
     select: { id: true },
   });
   if (pending) throw new Error('Unreconciled redemption, cannot settle round');
+}
+
+function matchesPayout(shares: unknown, amount: string, split: boolean) {
+  return (
+    typeof shares === 'string' &&
+    /^[1-9]\d*$/.test(shares) &&
+    payoutForShares(BigInt(shares), split).toString() === amount
+  );
+}
+
+function requireReceiptPosition(
+  member: Pick<RoundMember, 'filledShares' | 'orderStatus' | 'redemptionAttempt'> & {
+    predictionRound: Pick<PendingRound, 'status' | 'outcome'>;
+  },
+  safeAddress: string,
+  receipt: Redemption
+) {
+  const { predictionRound: round, filledShares, redemptionAttempt: attempt } = member;
+  const split = receipt.split === true;
+  // Old estimates can lack an outcome. A live split must have been recorded
+  // as such before the worker can post any member's credit.
+  const matchesOutcome = split
+    ? round.outcome === '50/50' || (round.status === 'SETTLED' && round.outcome === null)
+    : round.outcome?.trim() !== '50/50';
+  if (
+    !matchesOutcome ||
+    member.orderStatus === 'RELEASED' ||
+    (filledShares !== null && !matchesPayout(filledShares, receipt.payoutAmount, split))
+  )
+    throw new Error('Redemption does not match the recorded position');
+
+  // The attempt records shares, while the receipt records cash. Two different
+  // odd/even share counts can produce the same rounded split payout.
+  if (
+    attempt !== null &&
+    (typeof attempt !== 'object' ||
+      Array.isArray(attempt) ||
+      attempt.safe !== safeAddress.toLowerCase() ||
+      attempt.hash !== receipt.redemptionTxHash ||
+      attempt.split !== receipt.split ||
+      !matchesPayout(attempt.amount, receipt.payoutAmount, split) ||
+      (filledShares !== null && attempt.amount !== filledShares))
+  )
+    throw new Error('Redemption conflicts with saved position');
 }
 
 const pendingOrders: Prisma.PredictionRoundWhereInput = {
@@ -355,24 +399,14 @@ export class ChainWorkerDBController {
         select: { id: true, polymarketSafeAddress: true },
       });
       const safeAddress = wallet.polymarketSafeAddress;
-      if (
-        !safeAddress ||
-        member.orderStatus === 'RELEASED' ||
-        (member.filledShares !== null && member.filledShares !== amount)
-      )
-        throw new Error('Redemption does not match the recorded position');
+      if (!safeAddress) throw new Error('Redemption does not match the recorded position');
+      requireReceiptPosition(member, safeAddress, receipt);
       await requireCommittedSafe(tx, round, userId, wallet.id, safeAddress);
       await requireExclusivePosition(tx, round, userId, safeAddress);
       const attempt = member.redemptionAttempt;
       if (
-        (attempt !== null &&
-          (typeof attempt !== 'object' ||
-            Array.isArray(attempt) ||
-            attempt.safe !== safeAddress.toLowerCase() ||
-            attempt.amount !== amount ||
-            attempt.hash !== receipt.redemptionTxHash)) ||
-        (member.redemptionTxHash !== null &&
-          (member.redemptionTxHash.toLowerCase() !== hash || member.redeemedAmount !== amount))
+        member.redemptionTxHash !== null &&
+        (member.redemptionTxHash.toLowerCase() !== hash || member.redeemedAmount !== amount)
       )
         throw new Error('Redemption conflicts with saved position');
 
@@ -403,7 +437,7 @@ export class ChainWorkerDBController {
           orderStatus: member.orderStatus,
           redemptionTxHash: member.redemptionTxHash,
           redemptionAttempt: { equals: attempt ?? Prisma.DbNull },
-          predictionRound: { status: 'RESOLVED', settledAt: null },
+          predictionRound: { status: 'RESOLVED', settledAt: null, outcome: round.outcome },
         },
         data: {
           redemptionAttempt: Prisma.DbNull,
@@ -444,14 +478,29 @@ export class ChainWorkerDBController {
       receipt.asset !== 'pUSD'
     )
       throw new Error('Invalid historical redemption');
+    const member = await prisma.predictionRoundMember.findUniqueOrThrow({
+      where: { id: memberId, predictionRound: { status: 'SETTLED' } },
+      select: {
+        userId: true,
+        orderStatus: true,
+        filledShares: true,
+        redemptionAttempt: true,
+        predictionRound: { select: { clubId: true, status: true, outcome: true } },
+      },
+    });
+    const wallet = await prisma.clubWallet.findUniqueOrThrow({
+      where: { userId_clubId: { userId: member.userId, clubId: member.predictionRound.clubId } },
+      select: { polymarketSafeAddress: true },
+    });
+    if (!wallet.polymarketSafeAddress) throw new Error('Historical payout has no wallet');
+    requireReceiptPosition(member, wallet.polymarketSafeAddress, receipt);
     await prisma.predictionRoundMember.update({
       where: {
         id: memberId,
-        predictionRound: { status: 'SETTLED' },
-        AND: [
-          { OR: [{ orderStatus: null }, { orderStatus: { not: 'RELEASED' } }] },
-          { OR: [{ filledShares: null }, { filledShares: receipt.payoutAmount }] },
-        ],
+        predictionRound: { status: 'SETTLED', outcome: member.predictionRound.outcome },
+        orderStatus: member.orderStatus,
+        filledShares: member.filledShares,
+        redemptionAttempt: { equals: member.redemptionAttempt ?? Prisma.DbNull },
         redemptionTxHash: null,
         redeemedAt: null,
         redeemedAmount: '0',
@@ -516,15 +565,20 @@ export class ChainWorkerDBController {
     );
     if (new Set(hashes).size !== hashes.length)
       throw new Error('Redemption receipt already assigned to another payout');
-    const win = hashes.length > 0;
+    const paying = hashes.length > 0;
+    const split = resolution.split === true;
     const outcome = resolution.outcome?.trim().toLowerCase();
     if (
       !outcome ||
-      win !== (outcome === round.targetOutcome.trim().toLowerCase()) ||
-      (round.outcome && round.outcome.trim().toLowerCase() !== outcome)
+      (split ? resolution.outcome !== '50/50' : outcome === '50/50') ||
+      payouts.some((p) => (p.split === true) !== split) ||
+      paying !== (split || outcome === round.targetOutcome.trim().toLowerCase()) ||
+      (split
+        ? round.outcome !== '50/50' && !(replacing && round.outcome === null)
+        : round.outcome && round.outcome.trim().toLowerCase() !== outcome)
     )
       throw new Error('Settlement conflicts with resolved outcome');
-    if ((win && hashes.length !== members.length) || (!win && replacing))
+    if ((paying && hashes.length !== members.length) || (!paying && replacing))
       throw new Error('Inconsistent round receipts');
 
     await prisma.$transaction(async (tx) => {
@@ -588,7 +642,7 @@ export class ChainWorkerDBController {
         const payout = byUser.get(member.userId);
         if (!payout) throw new Error('Missing member payout');
         const pnlAmount = (BigInt(payout.payoutAmount) - BigInt(member.commitAmount)).toString();
-        if (!win) {
+        if (!paying) {
           if (payout.payoutAmount !== '0') throw new Error('Missing payout receipt');
           await tx.predictionRoundMember.update({
             where: {
@@ -614,7 +668,8 @@ export class ChainWorkerDBController {
         if (
           !validHash(hash) ||
           member.redemptionTxHash?.toLowerCase() !== hash ||
-          (member.filledShares !== null && member.filledShares !== payout.payoutAmount) ||
+          (member.filledShares !== null &&
+            !matchesPayout(member.filledShares, payout.payoutAmount, split)) ||
           payout.asset !== 'pUSD' ||
           !member.redeemedAt ||
           member.redeemedAmount !== payout.payoutAmount ||

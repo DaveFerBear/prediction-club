@@ -21,6 +21,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import type { PendingRound, RoundMember } from '../types/chainworker-db';
 import { PolymarketController as market } from './PolymarketController';
+import { parseCtfMarket } from './ctf-market';
 import { redemptionCall, redemptionTarget } from './ctf-redemption';
 import { redeemViaRelay, verifyPosition } from './redemption-attempt';
 import { prepareRedemption } from './redemption-relay';
@@ -48,7 +49,8 @@ const member = {
 const protocol = { protocol: 'v2', negRisk: false } as const;
 const target = redemptionTarget(protocol, conditionId, round.targetTokenId, member.filledShares);
 
-test('V2 resolves only with final full/zero payouts and simulates an exact Router call', async (t) => {
+test('V2 requires matching final payouts and simulates an exact Router call', async (t) => {
+  let split = false;
   let payouts = [0n, 1_000_000n];
   let size = 1_000_000n;
   let balance = amount;
@@ -58,13 +60,14 @@ test('V2 resolves only with final full/zero payouts and simulates an exact Route
     if (!init?.body)
       return Response.json({
         version: 'v2',
+        is_50_50_outcome: split,
         closed: true,
         condition_id: conditionId,
         accepting_orders: false,
         neg_risk: false,
         tokens: [
           { token_id: first.toString(), outcome: 'Up', winner: false },
-          { token_id: second.toString(), outcome: 'Down', winner: true },
+          { token_id: second.toString(), outcome: 'Down', winner: !split },
         ],
       });
     const { id, method, params } = JSON.parse(String(init.body));
@@ -120,6 +123,22 @@ test('V2 resolves only with final full/zero payouts and simulates an exact Route
     [1n, 1_000_000n],
   ])
     await assert.rejects(resolve(), /No matching unique/);
+  split = true;
+  await assert.rejects(resolve(), /No matching Polygon V2 split/);
+  payouts = [500_000n, 500_000n];
+  const tied = await resolve();
+  assert.equal(tied.split, true);
+  assert.equal(tied.outcome, '50/50');
+  assert.throws(() => market.isWinningResolution(round, tied));
+  assert.equal(market.isWinningResolution({ ...round, outcome: '50/50' }, tied), true);
+  assert.equal(
+    market.isWinningResolution(
+      { ...round, outcome: '50/50', targetOutcome: 'Up', targetTokenId: first.toString() },
+      tied
+    ),
+    true
+  );
+  split = false;
   const redeem = () => market.redeemWinningPosition({ round, member, resolution });
   size = amount;
   payouts = [0n, amount];
@@ -243,6 +262,59 @@ const attempt = {
   adapter: contracts.router,
 };
 const receipt = (...logs: TestLog[]) => ({ status: 'success', logs }) as TransactionReceipt;
+
+test('only explicit final CTF splits are eligible for settlement', () => {
+  const data = {
+    condition_id: conditionId,
+    version: 'v1',
+    closed: true,
+    neg_risk: false,
+    is_50_50_outcome: true,
+    accepting_orders: false,
+    tokens: [
+      { token_id: '12', outcome: 'A', winner: false },
+      { token_id: '13', outcome: 'B', winner: false },
+    ],
+  };
+  const parse = (additional: object) =>
+    parseCtfMarket(conditionId, { ...data, ...additional }, 'settle');
+  assert.equal(parse({}).split, true);
+  assert.throws(() => parse({ closed: false }));
+  assert.throws(() => parse({ accepting_orders: true }));
+  for (const override of [
+    { status: 'disputed' },
+    { uma_resolution_status: 'proposed' },
+    { is_50_50_outcome: false },
+  ])
+    assert.equal(parse(override).split, undefined);
+  assert.throws(() => parse({ tokens: [data.tokens[0], { ...data.tokens[1], winner: true }] }));
+  assert.throws(() => parse({ version: undefined }));
+  assert.throws(() => parseCtfMarket(conditionId, data, 'buy'));
+});
+
+test('split receipts require full position debit and half cash, including odd microshares', () => {
+  const half = amount / 2n;
+  const credit = mint(zeroAddress, half);
+  assert.equal(verifyPosition(receipt(pull, credit, burn, success), attempt, true), half);
+  assert.throws(() => verifyPosition(receipt(pull, mint(), burn, success), attempt, true));
+  const adapter = contracts.collateralAdapter;
+  const ctf = { ...attempt, adapter };
+  const debit = (id: bigint) => ({
+    ...transfer(adapter, safe, adapter, id),
+    address: contracts.ctf,
+  });
+  const proof = receipt(debit(second), credit, success);
+  assert.equal(verifyPosition(proof, ctf, true), half);
+  assert.equal(verifyPosition(proof, { ...ctf, amount: null, safeHash: undefined }, true), half);
+  assert.throws(() => verifyPosition(proof, ctf));
+  assert.throws(() => verifyPosition(proof, { ...ctf, amount: half.toString() }, true));
+  assert.throws(() =>
+    verifyPosition(receipt(debit(second), debit(first), credit, success), ctf, true)
+  );
+  assert.throws(() =>
+    verifyPosition(receipt(debit(second), mint(zeroAddress, half + 1n), success), ctf, true)
+  );
+});
 
 test('V2 credits only the exact Safe pull, module burn, pUSD mint and Safe execution', () => {
   const verify = (...logs: TestLog[]) => verifyPosition(receipt(...logs), attempt);

@@ -84,7 +84,8 @@ export async function repairHistoricalRound(round: PendingRound, dryRun = true) 
     (member) => market.redeemWinningPosition({ round, member, resolution }),
     historical ? db.saveRepairRedemption : db.saveRedemption,
     mode,
-    (member, receipt) => market.verifySavedRedemption({ round, member, resolution, receipt })
+    (member, receipt) => market.verifySavedRedemption({ round, member, resolution, receipt }),
+    resolution.split
   );
   await db.settleRound(round, members, payouts, resolution, {
     replaceExistingPayouts: historical,

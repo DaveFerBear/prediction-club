@@ -18,6 +18,7 @@ import {
 } from 'viem';
 import { polygon } from 'viem/chains';
 import { assertCtfCondition } from './ctf-market';
+import { payoutForShares } from '../worker-state';
 
 const conditionAbi = parseAbi([
   'function getOutcomeSlotCount(bytes32) view returns (uint256)',
@@ -30,12 +31,13 @@ const conditionAbi = parseAbi([
 // Verify both tokens against finalized CTF state before deciding a loss.
 // Also verify the winning token immediately before signing a sweep.
 // CTF negative-risk positions use the Neg Risk Adapter's wrapped collateral.
-export async function verifyWinningToken(
+export async function verifyCtfPayout(
   client: Pick<PublicClient<Transport, typeof polygon>, 'getChainId' | 'readContract'>,
   conditionId: string,
   tokenId: string,
   negRisk: boolean,
-  losingTokenId?: string
+  otherTokenId?: string,
+  split = false
 ) {
   assertCtfCondition(conditionId);
   const ctf = { address: contracts.ctf, abi: conditionAbi, blockTag: 'finalized' } as const;
@@ -59,9 +61,9 @@ export async function verifyWinningToken(
     slots !== 2n ||
     denominator === 0n ||
     first + second !== denominator ||
-    (first !== 0n && second !== 0n)
+    (split ? first !== second : first !== 0n && second !== 0n)
   )
-    throw new Error('No unique Polygon CTF winner');
+    throw new Error(split ? 'No confirmed equal CTF split' : 'No unique Polygon CTF winner');
   const positionId = async (index: bigint) => {
     const collection = await client.readContract({
       ...ctf,
@@ -74,11 +76,16 @@ export async function verifyWinningToken(
       args: [collateral, collection],
     });
   };
-  const [winner, loser] = await Promise.all([
+  const [primary, other] = await Promise.all([
     positionId(first ? 1n : 2n),
-    losingTokenId === undefined ? undefined : positionId(first ? 2n : 1n),
+    otherTokenId === undefined ? undefined : positionId(first ? 2n : 1n),
   ]);
-  if (winner.toString() !== tokenId || loser?.toString() !== losingTokenId)
+  if (split) {
+    // Neither token is a loser. Bind both CLOB IDs to the same on-chain pair.
+    const ids = new Set([primary.toString(), other?.toString()]);
+    if (!otherTokenId || otherTokenId === tokenId || !ids.has(tokenId) || !ids.has(otherTokenId))
+      throw new Error('Split tokens do not match the CTF condition');
+  } else if (primary.toString() !== tokenId || other?.toString() !== otherTokenId)
     throw new Error('CTF winner or loser does not match the requested position');
 }
 
@@ -139,17 +146,18 @@ export function positionModule(token: bigint) {
 
 // Require both sides of a final binary resolution. A zero payout is evidence
 // of a loss only when the other outcome pays in full. A revert is unresolved.
-export async function verifyV2Winner(
+export async function verifyV2Payout(
   client: Pick<PublicClient<Transport, typeof polygon>, 'getChainId' | 'readContract'>,
   conditionId: string,
-  winner: string,
-  loser: string,
-  amount = 1_000_000n
+  token: string,
+  opposite: string,
+  amount = 1_000_000n,
+  split = false
 ) {
-  const index = v2OutcomeIndex(conditionId, winner);
-  if (index === null || v2OutcomeIndex(conditionId, loser) !== 1 - index || amount <= 0n)
+  const index = v2OutcomeIndex(conditionId, token);
+  if (index === null || v2OutcomeIndex(conditionId, opposite) !== 1 - index || amount <= 0n)
     throw new Error('Invalid V2 winning or losing position');
-  positionModule(BigInt(winner));
+  positionModule(BigInt(token));
   const payout = (id: string) =>
     client.readContract({
       address: contracts.positionManager,
@@ -158,13 +166,16 @@ export async function verifyV2Winner(
       args: [BigInt(id), amount],
       blockTag: 'finalized',
     });
-  const [chain, win, loss] = await Promise.all([
+  const [chain, first, second] = await Promise.all([
     client.getChainId(),
-    payout(winner),
-    payout(loser),
+    payout(token),
+    payout(opposite),
   ]);
-  if (chain !== polygon.id || win !== amount || loss !== 0n)
-    throw new Error('No matching unique Polygon V2 winner');
+  const expected = payoutForShares(amount, split);
+  if (chain !== polygon.id || first !== expected || second !== (split ? expected : 0n))
+    throw new Error(
+      split ? 'No matching Polygon V2 split' : 'No matching unique Polygon V2 winner'
+    );
 }
 
 export function redemptionCall(conditionId: string, target: RedemptionTarget) {
