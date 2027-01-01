@@ -1,26 +1,13 @@
-import fs from 'fs';
 import path from 'path';
 import { config as loadDotEnv } from 'dotenv';
-import { failureSummary } from '../worker-state';
+import { failureSummary, installWorkerLogging } from '../worker-state';
 
 type CliArgs = Record<string, string | boolean>;
 
 function loadEnv() {
-  const cwd = process.cwd();
-  const fallbackCandidates = [path.resolve(cwd, '../../.env'), path.resolve(cwd, '../web/.env')];
-  const loaded = new Set<string>();
-
-  for (const candidate of fallbackCandidates) {
-    if (!fs.existsSync(candidate)) continue;
-    if (loaded.has(candidate)) continue;
-    loadDotEnv({ path: candidate, override: false });
-    loaded.add(candidate);
-  }
-
-  const chainworkerEnv = path.resolve(cwd, '.env');
-  if (fs.existsSync(chainworkerEnv)) {
-    loadDotEnv({ path: chainworkerEnv, override: true });
-  }
+  // Explicit operator settings always win. Match worker startup precedence.
+  for (const file of ['.env', '../../.env', '../web/.env'])
+    loadDotEnv({ path: path.resolve(process.cwd(), file), override: false });
 }
 
 function parseArgs(argv = process.argv.slice(2)): CliArgs {
@@ -56,18 +43,23 @@ function getOptionalNumberArg(args: CliArgs, key: string): number | null {
 }
 
 async function main() {
+  installWorkerLogging();
   loadEnv();
   if (!process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL is required');
   }
 
-  const [{ prisma }, { pendingRoundSelect }, { ChainWorkerDBController }, { repairHistoricalRound }] =
-    await Promise.all([
-      import('@prediction-club/db'),
-      import('../types/chainworker-db'),
-      import('../controllers/ChainWorkerDBController'),
-      import('../historical-repair'),
-    ]);
+  const [
+    { prisma },
+    { pendingRoundSelect },
+    { ChainWorkerDBController },
+    { repairHistoricalRound },
+  ] = await Promise.all([
+    import('@prediction-club/db'),
+    import('../types/chainworker-db'),
+    import('../controllers/ChainWorkerDBController'),
+    import('../historical-repair'),
+  ]);
 
   const args = parseArgs();
   const clubSlug = getOptionalStringArg(args, 'club-slug');
@@ -109,32 +101,42 @@ async function main() {
       const result = await repairHistoricalRound(round, dryRun);
       if (result.status === 'skipped') skippedRounds++;
       if (result.status === 'repaired') repairedRounds++;
-      console.log('[chainworker] Historical redemption', {
-        roundId: round.id,
-        marketSlug: round.marketSlug,
-        ...result,
-      });
+      console.log(
+        '[chainworker] Historical redemption',
+        JSON.stringify({
+          roundId: round.id,
+          marketSlug: round.marketSlug,
+          ...result,
+        })
+      );
     } catch (error) {
       failedRounds += 1;
       const message = failureSummary(error);
       if (!dryRun && round.status === 'RESOLVED') {
         await ChainWorkerDBController.markRoundRedemptionError(round.id, message);
       }
-      console.error('[chainworker] Historical redemption round failed', {
-        roundId: round.id,
-        marketSlug: round.marketSlug,
-        error: message,
-      });
+      console.error(
+        '[chainworker] Historical redemption round failed',
+        JSON.stringify({
+          roundId: round.id,
+          marketSlug: round.marketSlug,
+          error: message,
+        })
+      );
     }
   }
 
-  console.log('[chainworker] Historical redemption complete', {
-    scannedRounds: rounds.length,
-    repairedRounds,
-    skippedRounds,
-    failedRounds,
-    dryRun,
-  });
+  console.log(
+    '[chainworker] Historical redemption complete',
+    JSON.stringify({
+      scannedRounds: rounds.length,
+      repairedRounds,
+      skippedRounds,
+      failedRounds,
+      dryRun,
+    })
+  );
+  if (failedRounds) process.exitCode = 1;
 }
 
 main()

@@ -1,3 +1,4 @@
+import { authorizedBuyDigest } from './buy-authorization';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ApiError, AssetType, OrderType, Side, SignatureTypeV2 } from '@polymarket/clob-client-v2';
@@ -7,6 +8,8 @@ import {
   encodeAbiParameters,
   padHex,
   toEventSelector,
+  toFunctionSelector,
+  toHex,
   zeroHash,
   type Address,
   type Log,
@@ -14,7 +17,7 @@ import {
 import { PolymarketController } from './PolymarketController';
 import { assertCtfOutcome, parseCtfMarket } from './ctf-market';
 import { BelowMinimumBuyError, cancellationReason, NoFillError, submitCtfBuy } from './ctf-order';
-import { listEligibleRounds, OrderEligibilityError } from './order-eligibility';
+import { assertWorkerCanBuy, OrderEligibilityError } from './order-eligibility';
 import { ctfRedemption, redeemedPusd } from './ctf-redemption';
 
 const conditionId = '0x' + 'aa'.repeat(32);
@@ -33,7 +36,54 @@ const closed = {
 };
 
 test('a losing Yes in a CTF negative-risk market is finalized only with an explicit winner', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => Response.json(closed));
+  let first = 0;
+  let second = 1;
+  let loser = 123;
+  let negRisk = true;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init?: RequestInit) => {
+    if (!init?.body) return Response.json({ ...closed, neg_risk: negRisk });
+    const { method, id, params } = JSON.parse(String(init.body));
+    if (method === 'eth_chainId') return Response.json({ id, jsonrpc: '2.0', result: '0x89' });
+    assert.equal(method, 'eth_call');
+    assert.equal(params[1], 'finalized');
+    const { to, data } = params[0];
+    const selector = data.slice(0, 10);
+    const wrapped = padHex('0xab', { size: 20 });
+    let result;
+    if (selector === toFunctionSelector('wcol()')) {
+      assert.equal(to.toLowerCase(), contracts.negRiskAdapter.toLowerCase());
+      assert.ok(negRisk);
+      result = padHex(wrapped, { size: 32 });
+    } else {
+      assert.equal(to.toLowerCase(), contracts.ctf.toLowerCase());
+      const arg = Number(BigInt('0x' + data.slice(-64)));
+      const word = (n: number) => toHex(n, { size: 32 });
+      switch (selector) {
+        case toFunctionSelector('getOutcomeSlotCount(bytes32)'):
+          result = word(2);
+          break;
+        case toFunctionSelector('payoutDenominator(bytes32)'):
+          result = word(first + second);
+          break;
+        case toFunctionSelector('payoutNumerators(bytes32,uint256)'):
+          result = word(arg ? second : first);
+          break;
+        case toFunctionSelector('getCollectionId(bytes32,bytes32,uint256)'):
+          result = word(arg);
+          break;
+        case toFunctionSelector('getPositionId(address,bytes32)'):
+          assert.equal(
+            '0x' + data.slice(34, 74),
+            negRisk ? wrapped : contracts.usdcE.toLowerCase()
+          );
+          result = word(arg === 1 ? loser : 456);
+          break;
+        default:
+          assert.fail('Unexpected contract read');
+      }
+    }
+    return Response.json({ id, jsonrpc: '2.0', result });
+  });
   const resolution = await PolymarketController.fetchMarketResolutionDetails(conditionId);
   assert.equal(resolution.outcome, 'No');
   const round = { targetTokenId: '123', targetOutcome: 'Yes', outcome: null };
@@ -43,6 +93,18 @@ test('a losing Yes in a CTF negative-risk market is finalized only with an expli
   );
   assert.throws(() => assertCtfOutcome(resolution.tokens, '999', 'No'));
   assert.throws(() => assertCtfOutcome(resolution.tokens, '456', 'Yes'));
+  negRisk = false;
+  const read = () => PolymarketController.fetchMarketResolutionDetails(conditionId);
+  assert.equal((await read()).outcome, 'No');
+  loser = 999;
+  await assert.rejects(read(), /does not match/);
+  loser = 123;
+  second = 0;
+  await assert.rejects(read(), /No unique/);
+  first = 1;
+  await assert.rejects(read(), /does not match/);
+  second = 1;
+  await assert.rejects(read(), /No unique/);
 });
 
 test('market lookups distinguish HTTP errors from unresolved markets', async (t) => {
@@ -80,14 +142,12 @@ test('do not infer a winner from close, trading prices, dispute or ambiguous res
   assert.throws(() => parseCtfMarket(zeroHash, closed, 'settle'));
 });
 
-test('blocked and uncertain locations skip execution reads without revealing raw responses', async (t) => {
-  const reads = t.mock.fn(async () => []);
+test('blocked and uncertain locations reject new orders without revealing raw responses', async (t) => {
   const checks = t.mock.method(globalThis, 'fetch', async () => {
     throw new Error('sensitive network detail');
   });
-  assert.deepEqual(await listEligibleRounds('settlement-only', reads), []);
   assert.equal(checks.mock.callCount(), 0);
-  await assert.rejects(listEligibleRounds('full', reads), {
+  await assert.rejects(assertWorkerCanBuy(), {
     message: 'Unable to verify Polymarket order eligibility',
   });
   for (const response of [
@@ -100,16 +160,14 @@ test('blocked and uncertain locations skip execution reads without revealing raw
     new Response('sensitive invalid JSON'),
   ]) {
     checks.mock.mockImplementationOnce(async () => response);
-    await assert.rejects(listEligibleRounds('full', reads), (error: unknown) => {
+    await assert.rejects(assertWorkerCanBuy(), (error: unknown) => {
       assert.ok(error instanceof OrderEligibilityError);
       assert.doesNotMatch(error.message, /sensitive|IP/);
       return true;
     });
   }
-  assert.equal(reads.mock.callCount(), 0);
   checks.mock.mockImplementationOnce(async () => Response.json({ blocked: false, country: 'DE' }));
-  await listEligibleRounds('full', reads);
-  assert.equal(reads.mock.callCount(), 1);
+  await assertWorkerCanBuy();
 });
 
 test('under-minimum BUY can reverse only a completely unsubmitted round', () => {
@@ -156,7 +214,70 @@ for (const negRisk of [false, true]) {
           assert.equal(message.signer, owner);
           assert.equal(message.signatureType, SignatureTypeV2.POLY_GNOSIS_SAFE);
           assert.equal(message.makerAmount, '2000000');
-          assert.match(utils._TypedDataEncoder.hash(domain, types, message), /^0x[0-9a-f]{64}$/);
+          const buy = { safe, tokenId: '123', budget: 2000000n, negRisk } as const;
+          const digest = authorizedBuyDigest(buy, owner, undefined, domain, types, message);
+          assert.equal(digest, utils._TypedDataEncoder.hash(domain, types, message));
+          for (const changed of [
+            { chainId: 1 },
+            { verifyingContract: safe },
+            { name: 'Other' },
+            { version: '1' },
+            { salt: zeroHash },
+          ]) {
+            assert.throws(
+              () =>
+                authorizedBuyDigest(
+                  buy,
+                  owner,
+                  undefined,
+                  { ...domain, ...changed },
+                  types,
+                  message
+                ),
+              /unauthorized/
+            );
+          }
+          for (const changed of [
+            { side: 1 },
+            { tokenId: '456' },
+            { maker: owner },
+            { signer: safe },
+            { makerAmount: '2000001' },
+            { takerAmount: '1' },
+            { signatureType: 0 },
+            { builder: orderId },
+            { metadata: orderId },
+          ]) {
+            assert.throws(
+              () =>
+                authorizedBuyDigest(buy, owner, undefined, domain, types, {
+                  ...message,
+                  ...changed,
+                }),
+              /unauthorized/
+            );
+          }
+          assert.throws(
+            () =>
+              authorizedBuyDigest(
+                buy,
+                owner,
+                undefined,
+                domain,
+                { Order: types.Order.slice(1) },
+                message
+              ),
+            /unauthorized/
+          );
+          assert.throws(
+            () =>
+              authorizedBuyDigest(buy, owner, undefined, domain, types, {
+                ...message,
+                makerAmount: '970000',
+              }),
+            BelowMinimumBuyError
+          );
+
           return '0x' + '00'.repeat(65);
         },
       },
@@ -194,9 +315,6 @@ for (const negRisk of [false, true]) {
         assert.equal(orderType, OrderType.FOK);
         steps.push('submit');
         return response;
-      },
-      async getOrder() {
-        throw new Error('No details');
       },
     };
     const params = {
@@ -262,6 +380,111 @@ for (const negRisk of [false, true]) {
       ),
       /verify exchange state/
     );
+    for (const [message, status, definite] of [
+      ['not enough balance / allowance', 400, true],
+      [
+        'not enough balance / allowance: the allowance is not enough -> spender: 0x1, missing approvals: 0x2',
+        400,
+        true,
+      ],
+      ['Invalid order payload', 400, true],
+      ['not enough balance / allowance', 502, false],
+      ['Invalid order payload: duplicate', 400, false],
+      ['order already exists', 400, false],
+    ] as const) {
+      await assert.rejects(
+        submitCtfBuy(
+          {
+            ...mock,
+            postOrder: async () => {
+              throw new ApiError(message, status);
+            },
+          },
+          params
+        ),
+        definite ? NoFillError : /verify exchange state/
+      );
+    }
+    const message = 'not enough balance / allowance';
+    for (const [cause, detail] of [
+      [
+        new ApiError('not enough balance / allowance: private text', 400),
+        'HTTP 400, balance or allowance',
+      ],
+      [new ApiError('order 123 is invalid. Duplicated.', 400), 'HTTP 400, duplicate'],
+      [new ApiError('private text', 503), 'HTTP 503'],
+      [new DOMException('private text', 'TimeoutError'), 'timeout or abort'],
+      [new TypeError('private text'), 'transport or client error'],
+    ] as const) {
+      let posts = 0;
+      await assert.rejects(
+        submitCtfBuy(
+          {
+            ...mock,
+            postOrder: async () => {
+              posts++;
+              throw cause;
+            },
+          },
+          params
+        ),
+        {
+          message: `CLOB order submission uncertain (${detail}), verify exchange state before retry`,
+        }
+      );
+      assert.equal(posts, 1);
+    }
+    for (const extra of [
+      { orderID: orderId },
+      { tradeIDs: ['fill'] },
+      { status: 'matched' },
+      { transactionsHashes: [orderId] },
+      { makingAmount: '1' },
+      { takingAmount: '2' },
+      { success: true },
+    ]) {
+      const error = new ApiError(message, 400, { error: message, status: 400, ...extra });
+      await assert.rejects(
+        submitCtfBuy(
+          {
+            ...mock,
+            postOrder: async () => {
+              throw error;
+            },
+          },
+          params
+        ),
+        /verify exchange state/
+      );
+    }
+    await assert.rejects(
+      submitCtfBuy(
+        {
+          ...mock,
+          postOrder: async () => {
+            throw new ApiError(message, 400, { error: message, status: 400 });
+          },
+        },
+        params
+      ),
+      NoFillError
+    );
+    await assert.rejects(
+      submitCtfBuy(
+        {
+          ...mock,
+          postOrder: async () => ({
+            ...response,
+            success: false,
+            orderID: '',
+            errorMsg: 'no match',
+            tradeIDs: ['trade'],
+          }),
+        },
+        params
+      ),
+      /verify exchange state/
+    );
     steps.length = 0;
     await assert.rejects(
       submitCtfBuy(mock, {
@@ -315,4 +538,38 @@ test('receipts must contain an exact pUSD payout to the intended Safe', () => {
   assert.equal(redeemedPusd({ status: 'success', logs }, safe, 500n), 500n);
   assert.throws(() => redeemedPusd({ status: 'reverted', logs }, safe, 500n));
   assert.throws(() => redeemedPusd({ status: 'success', logs }, safe, 501n));
+});
+
+test('the installed SDK cannot follow authenticated redirects, retry a timeout or send a second POST', async (t) => {
+  const client = PolymarketController.buildClient({
+    signer: { getAddress: async () => owner, _signTypedData: async () => '0x' + '00'.repeat(65) },
+    funderAddress: safe,
+    creds: { key: 'fixture', secret: 'dGVzdA==', passphrase: 'fixture' },
+  });
+  const signed = await client.orderBuilder.buildMarketOrder(
+    { tokenID: '123', amount: 2, price: 0.5, side: Side.BUY, orderType: OrderType.FOK },
+    { tickSize: '0.01', negRisk: false },
+    2
+  );
+  const requests = t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) => {
+    assert.equal(input.origin, 'https://clob.polymarket.com');
+    assert.ok(options.signal);
+    assert.equal(options.redirect, 'error');
+    assert.equal(new Headers(options.headers).get('POLY_API_KEY'), 'fixture');
+    if (options.method === 'POST') {
+      assert.equal(input.pathname, '/order');
+      assert.equal(JSON.parse(String(options.body)).orderType, 'FOK');
+      throw new DOMException('timeout', 'TimeoutError');
+    }
+    return new Response(null, { status: 307, headers: { location: 'https://different.invalid' } });
+  });
+  await assert.rejects(client.getOrder(orderId), { status: 307 });
+  await assert.rejects(client.getTrades({ id: 'trade', maker_address: safe }, true), {
+    status: 307,
+  });
+  await assert.rejects(client.updateBalanceAllowance({ asset_type: AssetType.COLLATERAL }), {
+    status: 307,
+  });
+  await assert.rejects(client.postOrder(signed, OrderType.FOK), { name: 'TimeoutError' });
+  assert.equal(requests.mock.callCount(), 4);
 });

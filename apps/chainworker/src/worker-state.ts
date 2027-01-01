@@ -43,11 +43,9 @@ export const pendingRepair = 'Historical pUSD receipt pending reconciliation';
 type RedemptionMode = 'live' | 'historical';
 
 export function savedRedemption(member: RoundMember, mode: RedemptionMode): Redemption | null {
-  if (mode === 'live' && member.settledAt) {
-    throw new Error('Member already settled, review required');
-  }
   if (!member.redemptionTxHash) {
     if (
+      (mode === 'live' && member.settledAt) ||
       member.redeemedAt ||
       BigInt(member.redeemedAmount) !== 0n ||
       member.redemptionError === pendingRepair
@@ -72,31 +70,46 @@ export function savedRedemption(member: RoundMember, mode: RedemptionMode): Rede
   };
 }
 
-// Checkpoint each confirmed receipt before moving to the next wallet.
+// Credit independently. An unavailable wallet must not hold up later wallets,
+// but the round can only finish once all eligible members have been credited.
 export async function redeemMembers(
   members: RoundMember[],
   redeem: (member: RoundMember) => Promise<Redemption | null>,
   save: (memberId: string, redemption: Redemption) => Promise<void>,
-  mode: RedemptionMode = 'live'
+  mode: RedemptionMode = 'live',
+  verifySaved?: (member: RoundMember, receipt: Redemption) => Promise<void>
 ): Promise<MemberPayout[]> {
   const payouts: MemberPayout[] = [];
+  const errors: unknown[] = [];
   for (const member of members) {
-    let receipt = savedRedemption(member, mode);
-    if (!receipt) {
-      const confirmed = await redeem(member);
-      if (!confirmed || !confirmed.redemptionTxHash || BigInt(confirmed.payoutAmount) <= 0n) {
-        throw new Error('No verified payout for winning position');
+    try {
+      let receipt = savedRedemption(member, mode);
+      if (receipt) {
+        // Older checkpoints were written on the first mined receipt, before
+        // finality was enforced. Verify them before issuing a credit.
+        if (mode === 'historical' || !member.settledAt) {
+          if (!verifySaved) throw new Error('Saved redemption requires finality verification');
+          await verifySaved(member, receipt);
+          if (mode === 'live') await save(member.id, receipt);
+        }
+      } else {
+        receipt = await redeem(member);
+        if (!receipt || !receipt.redemptionTxHash || BigInt(receipt.payoutAmount) <= 0n) {
+          throw new Error('No verified payout for winning position');
+        }
+        await save(member.id, receipt);
       }
-      await save(member.id, confirmed);
-      receipt = confirmed;
+      payouts.push({
+        ...receipt,
+        userId: member.userId,
+        redeemedAmount: receipt.payoutAmount,
+        pnlAmount: (BigInt(receipt.payoutAmount) - BigInt(member.commitAmount)).toString(),
+      });
+    } catch (error) {
+      errors.push(error);
     }
-    payouts.push({
-      ...receipt,
-      userId: member.userId,
-      redeemedAmount: receipt.payoutAmount,
-      pnlAmount: (BigInt(receipt.payoutAmount) - BigInt(member.commitAmount)).toString(),
-    });
   }
+  if (errors.length) throw errors[0];
   return payouts;
 }
 

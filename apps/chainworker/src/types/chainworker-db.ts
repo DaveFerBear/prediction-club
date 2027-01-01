@@ -25,6 +25,9 @@ export const roundMemberSelect = Prisma.validator<Prisma.PredictionRoundMemberSe
   pnlAmount: true,
   redeemedAmount: true,
   orderId: true,
+  orderDigest: true,
+  orderTradeIds: true,
+  filledShares: true,
   orderStatus: true,
   orderSize: true,
   orderSizeMatched: true,
@@ -75,6 +78,7 @@ export type MemberOrder = Pick<PredictionRoundMember, 'orderId'> &
     Pick<
       PredictionRoundMember,
       | 'orderStatus'
+      | 'orderTradeIds'
       | 'orderSide'
       | 'orderPrice'
       | 'orderSize'

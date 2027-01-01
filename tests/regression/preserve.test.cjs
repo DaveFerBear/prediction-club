@@ -113,8 +113,11 @@ async function oneWinner(fn) {
   assert.equal(results.find((r) => r.status === 'rejected').reason.code, 'P2025');
 }
 test('two workers race for a BUY, and an ambiguous submission cannot be refunded', async () => {
-  const { id } = await round('race', 'PENDING');
-  await oneWinner(() => worker.claimOrder(id + '-admin'));
+  const { claimOrder } = require('../../apps/chainworker/src/controllers/order-accounting');
+  const r = await round('race', 'PENDING');
+  const { id } = r;
+  const [member] = await worker.getRoundMembers(id);
+  await oneWinner(() => claimOrder(r, member, hash(381)));
   await assert.rejects(worker.cancelRoundAndRevertCommits(id, 'timeout'), /outstanding submission/);
   assert.equal((await db.predictionRound.findUniqueOrThrow({ where: { id } })).status, 'PENDING');
   assert.equal((await entries(id, 'ADJUSTMENT')).length, 0);
@@ -130,8 +133,9 @@ test('two workers cancelling the same unsubmitted round produce one refund per m
 });
 
 test('Arsenal-style win survives a failed second redemption, restart and simultaneous settlement', async () => {
-  const r = await round('win', 'COMMITTED', { userIds: ['admin', 'member'] });
-  await worker.markRoundResolved(r.id, resolution);
+  const { id } = await round('win', 'COMMITTED', { userIds: ['admin', 'member'] });
+  await worker.markRoundResolved(id, resolution);
+  const r = await db.predictionRound.findUniqueOrThrow({ where: { id } });
   const refresh = () => worker.getRoundMembers(r.id);
   const calls = [];
   async function redeem(m) {
@@ -148,7 +152,14 @@ test('Arsenal-style win survives a failed second redemption, restart and simulta
     redeemMembers(await refresh(), redeem, worker.saveRedemption),
     /temporary problem/
   );
-  assert.equal((await entries(r.id, 'PAYOUT')).length, 0);
+  const [credit] = await entries(r.id, 'PAYOUT');
+  assert.equal(credit.userId, 'admin');
+  assert.equal(credit.amount, '1750000');
+  assert.equal(credit.metadata.settledStake, '1000000');
+  const [credited, waiting] = await refresh();
+  assert.ok(credited.settledAt);
+  assert.equal(credited.pnlAmount, '750000');
+  assert.equal(waiting.settledAt, null);
   const payouts = await redeemMembers(await refresh(), redeem, worker.saveRedemption);
   assert.deepEqual(calls, ['admin', 'member', 'member']);
   const members = await refresh();
@@ -161,6 +172,47 @@ test('Arsenal-style win survives a failed second redemption, restart and simulta
   assert.equal(
     (await db.predictionRound.findUniqueOrThrow({ where: { id: r.id } })).status,
     'SETTLED'
+  );
+});
+
+test('a stalled first wallet permits a later member credit, which cannot post twice', async () => {
+  const r = await round('independent-credits', 'RESOLVED', { userIds: ['admin', 'member'] });
+  const receipt = {
+    asset: 'pUSD',
+    redemptionTxHash: hash(56),
+    payoutAmount: '2000000',
+    redeemedAt: new Date(),
+  };
+  const members = await worker.getRoundMembers(r.id);
+  await assert.rejects(
+    redeemMembers(
+      members,
+      async (m) => {
+        if (m.userId === 'admin') throw Error('Signer unavailable');
+        return receipt;
+      },
+      worker.saveRedemption
+    ),
+    /Signer unavailable/
+  );
+  const [waiting, paid] = await worker.getRoundMembers(r.id);
+  assert.equal(waiting.settledAt, null);
+  assert.ok(paid.settledAt);
+  assert.equal(paid.pnlAmount, '1000000');
+  await assert.rejects(worker.saveRedemption(paid.id, receipt));
+  await assert.rejects(worker.saveRedemption(waiting.id, receipt), /already assigned/);
+  const credits = await entries(r.id, 'PAYOUT');
+  assert.equal(credits.length, 1);
+  assert.equal(credits[0].userId, 'member');
+  // With the full payout withdrawn, the original deposit and winnings net to zero.
+  assert.equal(
+    sumLedgerAmounts([
+      { amount: '1000000' },
+      ...(await entries(r.id, 'COMMIT')).filter((e) => e.userId === 'member'),
+      ...credits,
+      { amount: '-2000000' },
+    ]),
+    '0'
   );
 });
 
@@ -188,6 +240,11 @@ test('duplicate receipts roll back settlement with no partial credits', async ()
 test('a settled loss records the exact negative P&L without a payout row', async () => {
   const r = await round('loss', 'RESOLVED');
   const members = await worker.getRoundMembers(r.id);
+  await assert.rejects(
+    worker.settleRound(r, members, [{ userId: 'admin', payoutAmount: '0' }], resolution),
+    /conflicts with resolved outcome/
+  );
+  assert.equal((await worker.getRoundMembers(r.id))[0].settledAt, null);
   await worker.settleRound(r, members, [{ userId: 'admin', payoutAmount: '0', asset: 'pUSD' }], {
     ...resolution,
     outcome: 'No',

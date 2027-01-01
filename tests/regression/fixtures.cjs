@@ -80,7 +80,9 @@ before(async () => {
       provisioningStatus: 'READY',
     })),
   });
-  await round('private-round', 'PENDING');
+  // This historical hold predates creator attribution. It affects the balance
+  // but is not a pending order by the agent in the Predictor trading tests.
+  await round('private-round', 'PENDING', { createdByUserId: null });
   for (const setup of extensions) await setup();
 });
 after(async () => db.$disconnect());
@@ -106,15 +108,21 @@ function request(userId, method = 'GET', body, suffix = '') {
 async function round(id, status, options = {}) {
   const {
     club = clubId,
+    createdByUserId = 'admin',
     userIds = ['admin'],
     asset = 'pUSD',
     time = new Date(),
     paid = '0',
   } = options;
+  const clubWallets = await db.clubWallet.findMany({
+    where: { clubId: club, userId: { in: userIds } },
+    select: { id: true, userId: true },
+  });
   return db.predictionRound.create({
     data: {
       id,
       clubId: club,
+      createdByUserId,
       status,
       conditionId: 'cond-' + id,
       marketId: id,
@@ -138,6 +146,7 @@ async function round(id, status, options = {}) {
         create: userIds.map((userId, i) => ({
           clubId: club,
           userId,
+          clubWalletId: clubWallets.find((w) => w.userId === userId)?.id,
           safeAddress: addr(20 + i),
           type: 'COMMIT',
           asset,

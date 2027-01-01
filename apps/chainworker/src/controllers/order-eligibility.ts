@@ -1,5 +1,3 @@
-import type { PendingRound } from '../types/chainworker-db';
-
 export class OrderEligibilityError extends Error {
   constructor(reason: 'blocked' | 'unknown') {
     super(
@@ -50,13 +48,4 @@ export async function assertWorkerCanBuy() {
     if (['BC', 'ON', 'AB', 'QC'].includes(result.region))
       throw new OrderEligibilityError('blocked');
   }
-}
-
-export async function listEligibleRounds(
-  mode: 'settlement-only' | 'full',
-  list: () => Promise<PendingRound[]>
-) {
-  if (mode === 'settlement-only') return [];
-  await assertWorkerCanBuy();
-  return list();
 }

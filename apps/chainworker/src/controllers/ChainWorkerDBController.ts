@@ -1,5 +1,7 @@
 import { pendingRepair, type Redemption } from '../worker-state';
-import { prisma, Prisma, type LedgerEntryType } from '@prediction-club/db';
+import { prisma, Prisma } from '@prediction-club/db';
+import { validHash } from './finalized-receipt';
+import { requireCommittedSafe, requireExclusivePosition } from './redemption-claims';
 import {
   pendingRoundSelect,
   roundMemberSelect,
@@ -55,24 +57,57 @@ async function requireNoPendingRedemptions(tx: Prisma.TransactionClient, roundId
   if (pending) throw new Error('Unreconciled redemption, cannot settle round');
 }
 
+const pendingOrders: Prisma.PredictionRoundWhereInput = {
+  status: 'PENDING',
+  // Legacy USDC.e intents predate the cutover. Never replay them.
+  ledgerEntries: {
+    some: { type: 'COMMIT', asset: 'pUSD' },
+    none: { type: 'COMMIT', asset: { not: 'pUSD' } },
+  },
+};
+
 export class ChainWorkerDBController {
   static readonly listRoundsToResolve = roundQueue({ status: 'COMMITTED' });
   static readonly listRoundsToRedeem = roundQueue({ status: 'RESOLVED' });
-  static readonly listRoundsToExecute = roundQueue({
-    status: 'PENDING',
-    // Legacy USDC.e intents predate the cutover. Never replay them.
-    ledgerEntries: {
-      some: { type: 'COMMIT', asset: 'pUSD' },
-      none: { type: 'COMMIT', asset: { not: 'pUSD' } },
+  static readonly listRoundsToExecute = roundQueue(pendingOrders);
+  static readonly listRoundsToReconcile = roundQueue({
+    ...pendingOrders,
+    members: {
+      some: {
+        OR: [
+          { orderStatus: { not: null } },
+          { orderId: { not: null } },
+          { orderDigest: { not: null } },
+        ],
+      },
     },
   });
 
-  static async getRoundMembers(roundId: string): Promise<RoundMember[]> {
+  static async hasPriorMatches(roundId: string) {
+    return prisma.predictionRoundMember.findFirst({
+      where: {
+        predictionRoundId: roundId,
+        filledShares: null,
+        settledAt: null,
+        orderId: { not: null },
+        predictionRound: { ledgerEntries: { some: { type: 'COMMIT', asset: 'pUSD' } } },
+      },
+      select: { id: true },
+    });
+  }
+
+  static async getRoundMembers(
+    roundId: string,
+    scope: 'positions' | 'execution' = 'positions'
+  ): Promise<RoundMember[]> {
     const members = await prisma.predictionRoundMember.findMany({
       // A partial round settles only the members whose orders filled.
       where: {
         predictionRoundId: roundId,
-        OR: [{ orderStatus: null }, { orderStatus: { not: 'RELEASED' } }],
+        OR:
+          scope === 'execution'
+            ? undefined
+            : [{ orderStatus: null }, { orderStatus: { not: 'RELEASED' } }],
       },
       orderBy: { id: 'asc' },
       select: roundMemberSelect,
@@ -126,12 +161,11 @@ export class ChainWorkerDBController {
         status: 'PENDING',
         settledAt: null,
         members: {
-          some: {},
-          none: {
+          some: { orderStatus: 'CONFIRMED' },
+          every: {
             OR: [
-              { orderId: null },
-              { orderStatus: null },
-              { orderStatus: { not: 'matched', mode: 'insensitive' } },
+              { orderStatus: 'CONFIRMED', orderId: { not: null }, filledShares: { not: null } },
+              { orderStatus: 'RELEASED', commitAmount: '0', settledAt: { not: null } },
             ],
           },
         },
@@ -191,7 +225,9 @@ export class ChainWorkerDBController {
           id: true,
           userId: true,
           orderId: true,
+          orderDigest: true,
           orderStatus: true,
+          filledShares: true,
           commitAmount: true,
           settledAt: true,
         },
@@ -199,16 +235,22 @@ export class ChainWorkerDBController {
       const unfilled = new Map<string, string>();
       let matchedStake = 0n;
       for (const member of members) {
+        if (member.orderStatus === 'RELEASED' && member.commitAmount === '0') continue;
         if (member.settledAt) throw new Error('Member already settled');
         if (
           status === 'COMMITTED' &&
           member.id !== rejectedId &&
           member.orderId &&
-          member.orderStatus?.toLowerCase() === 'matched'
+          member.orderStatus === 'CONFIRMED' &&
+          member.filledShares !== null
         ) {
           matchedStake += BigInt(member.commitAmount);
         } else if (
           member.orderId === null &&
+          member.filledShares === null &&
+          (member.id === rejectedId
+            ? validHash(member.orderDigest)
+            : member.orderDigest === null) &&
           member.orderStatus === (member.id === rejectedId ? 'SUBMITTING' : null)
         ) {
           unfilled.set(member.userId, member.commitAmount);
@@ -262,6 +304,7 @@ export class ChainWorkerDBController {
         where: {
           predictionRoundId: roundId,
           type: 'ADJUSTMENT',
+          userId: { in: reversals.map((entry) => entry.userId) },
           metadata: { path: ['source'], equals: 'prediction-round-cancelled-reversal' },
         },
         select: { id: true },
@@ -288,48 +331,127 @@ export class ChainWorkerDBController {
     });
   }
 
-  // A lost response or interrupted DB write must never trigger a second BUY.
-  static async claimOrder(memberId: string) {
+  // A finalized receipt puts spendable cash in this Safe immediately. Close
+  // this member and post that credit together even if another wallet is stuck.
+  static async saveRedemption(memberId: string, receipt: Redemption) {
+    const hash = receipt.redemptionTxHash.toLowerCase();
+    const amount = receipt.payoutAmount;
+    if (!validHash(hash) || !/^[1-9]\d*$/.test(amount) || receipt.asset !== 'pUSD')
+      throw new Error('Invalid live redemption');
+
     await prisma.$transaction(async (tx) => {
       const member = await tx.predictionRoundMember.findUniqueOrThrow({
-        where: { id: memberId },
-        select: { predictionRoundId: true },
+        where: {
+          id: memberId,
+          settledAt: null,
+          predictionRound: { status: 'RESOLVED', settledAt: null },
+        },
+        include: { predictionRound: true },
       });
-      await tx.predictionRound.update({
-        where: { id: member.predictionRoundId, status: 'PENDING', settledAt: null },
-        data: { updatedAt: new Date() },
+      const { userId, predictionRound: round } = member;
+      const clubId = round.clubId;
+      const wallet = await tx.clubWallet.findUniqueOrThrow({
+        where: { userId_clubId: { userId, clubId } },
+        select: { id: true, polymarketSafeAddress: true },
       });
-      await tx.predictionRoundMember.update({
-        where: { id: memberId, orderStatus: null, orderId: null, settledAt: null },
-        data: { orderStatus: 'SUBMITTING' },
-      });
-    });
-  }
+      const safeAddress = wallet.polymarketSafeAddress;
+      if (
+        !safeAddress ||
+        member.orderStatus === 'RELEASED' ||
+        (member.filledShares !== null && member.filledShares !== amount)
+      )
+        throw new Error('Redemption does not match the recorded position');
+      await requireCommittedSafe(tx, round, userId, wallet.id, safeAddress);
+      await requireExclusivePosition(tx, round, userId, safeAddress);
+      const attempt = member.redemptionAttempt;
+      if (
+        (attempt !== null &&
+          (typeof attempt !== 'object' ||
+            Array.isArray(attempt) ||
+            attempt.safe !== safeAddress.toLowerCase() ||
+            attempt.amount !== amount ||
+            attempt.hash !== receipt.redemptionTxHash)) ||
+        (member.redemptionTxHash !== null &&
+          (member.redemptionTxHash.toLowerCase() !== hash || member.redeemedAmount !== amount))
+      )
+        throw new Error('Redemption conflicts with saved position');
 
-  static async saveRedemption(memberId: string, receipt: Redemption) {
-    await prisma.predictionRoundMember.update({
-      where: {
-        id: memberId,
-        redemptionTxHash: null,
-        settledAt: null,
-        predictionRound: { status: 'RESOLVED', settledAt: null },
-      },
-      data: {
-        redemptionAttempt: Prisma.DbNull,
-        redemptionTxHash: receipt.redemptionTxHash,
-        redeemedAmount: receipt.payoutAmount,
-        redeemedAt: receipt.redeemedAt,
-      },
+      const duplicate = await tx.predictionRoundMember.findFirst({
+        where: { id: { not: memberId }, redemptionTxHash: { equals: hash, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      const prior = await tx.ledgerEntry.findFirst({
+        where: {
+          type: 'PAYOUT',
+          OR: [
+            { predictionRoundId: round.id, userId },
+            { txHash: { equals: hash, mode: 'insensitive' } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (duplicate || prior)
+        throw new Error('Redemption receipt already assigned to another payout');
+
+      const settledAt = new Date();
+      await tx.predictionRoundMember.update({
+        where: {
+          id: memberId,
+          settledAt: null,
+          commitAmount: member.commitAmount,
+          filledShares: member.filledShares,
+          orderStatus: member.orderStatus,
+          redemptionTxHash: member.redemptionTxHash,
+          redemptionAttempt: { equals: attempt ?? Prisma.DbNull },
+          predictionRound: { status: 'RESOLVED', settledAt: null },
+        },
+        data: {
+          redemptionAttempt: Prisma.DbNull,
+          redemptionTxHash: hash,
+          redeemedAmount: amount,
+          redeemedAt: receipt.redeemedAt,
+          payoutAmount: amount,
+          pnlAmount: (BigInt(amount) - BigInt(member.commitAmount)).toString(),
+          redemptionError: null,
+          settledAt,
+        },
+      });
+      await tx.ledgerEntry.create({
+        data: {
+          id: 'redemption:' + hash,
+          userId,
+          clubId,
+          safeAddress,
+          clubWalletId: wallet.id,
+          predictionRoundId: round.id,
+          type: 'PAYOUT',
+          amount,
+          asset: 'pUSD',
+          txHash: hash,
+          metadata: { source: 'polymarket-redemption', settledStake: member.commitAmount },
+          createdAt: settledAt,
+        },
+      });
     });
   }
 
   // Keep the previous ledger, P&L and settlement timestamps intact until all
   // wallets have verified receipts and the replacement transaction can commit.
   static async saveRepairRedemption(memberId: string, receipt: Redemption) {
+    if (
+      !validHash(receipt.redemptionTxHash) ||
+      !/^[1-9]\d*$/.test(receipt.payoutAmount) ||
+      receipt.asset !== 'pUSD'
+    )
+      throw new Error('Invalid historical redemption');
     await prisma.predictionRoundMember.update({
       where: {
         id: memberId,
         predictionRound: { status: 'SETTLED' },
+        AND: [
+          { OR: [{ orderStatus: null }, { orderStatus: { not: 'RELEASED' } }] },
+          { OR: [{ filledShares: null }, { filledShares: receipt.payoutAmount }] },
+        ],
         redemptionTxHash: null,
         redeemedAt: null,
         redeemedAmount: '0',
@@ -345,18 +467,21 @@ export class ChainWorkerDBController {
   }
 
   static async updateMemberOrder(memberId: string, order: MemberOrder) {
-    if (!order.orderId) throw new Error('Order confirmation missing an ID');
-    await prisma.predictionRoundMember.update({
+    if (!validHash(order.orderId)) throw new Error('Order confirmation missing an ID');
+    return prisma.predictionRoundMember.update({
+      select: roundMemberSelect,
       where: {
         id: memberId,
         orderId: null,
         orderStatus: 'SUBMITTING',
+        orderDigest: order.orderId.toLowerCase(),
         settledAt: null,
         predictionRound: { status: 'PENDING', settledAt: null },
       },
       data: {
         orderId: order.orderId,
-        orderStatus: order.orderStatus ?? null,
+        orderStatus: order.orderStatus?.toLowerCase() === 'matched' ? 'matched' : 'delayed',
+        orderTradeIds: order.orderTradeIds ?? [],
         orderSide: order.orderSide ?? null,
         orderPrice: order.orderPrice ?? null,
         orderSize: order.orderSize ?? null,
@@ -371,26 +496,6 @@ export class ChainWorkerDBController {
     });
   }
 
-  static async confirmDelayedOrder(member: RoundMember, order: MemberOrder) {
-    if (!member.orderId || member.orderId !== order.orderId)
-      throw new Error('Delayed order ID mismatch');
-    await prisma.predictionRoundMember.update({
-      where: {
-        id: member.id,
-        orderId: member.orderId,
-        orderStatus: member.orderStatus,
-        settledAt: null,
-        predictionRound: { status: 'PENDING', settledAt: null },
-      },
-      data: {
-        orderStatus: 'matched',
-        orderPrice: order.orderPrice,
-        orderSizeMatched: order.orderSizeMatched,
-        orderSize: order.orderSize,
-      },
-    });
-  }
-
   static async settleRound(
     round: PendingRound,
     members: RoundMember[],
@@ -401,28 +506,64 @@ export class ChainWorkerDBController {
       payoutSource?: string;
     } = {}
   ) {
-    const payoutByUser = new Map(payouts.map((payout) => [payout.userId, payout]));
-    const missing = members.filter((member) => !payoutByUser.has(member.userId));
-    if (missing.length > 0) {
-      throw new Error(`Missing payouts for ${missing.length} members.`);
-    }
+    const replacing = options.replaceExistingPayouts ?? false;
+    const byUser = new Map(payouts.map((p) => [p.userId, p]));
+    if (!members.length || byUser.size !== members.length || payouts.length !== members.length)
+      throw new Error('Incomplete round settlement');
 
-    const now = new Date();
-    const replaceExistingPayouts = options.replaceExistingPayouts ?? false;
-    const payoutSource = options.payoutSource ?? 'polymarket-redemption';
+    const hashes = payouts.flatMap((p) =>
+      p.redemptionTxHash ? [p.redemptionTxHash.toLowerCase()] : []
+    );
+    if (new Set(hashes).size !== hashes.length)
+      throw new Error('Redemption receipt already assigned to another payout');
+    const win = hashes.length > 0;
+    const outcome = resolution.outcome?.trim().toLowerCase();
+    if (
+      !outcome ||
+      win !== (outcome === round.targetOutcome.trim().toLowerCase()) ||
+      (round.outcome && round.outcome.trim().toLowerCase() !== outcome)
+    )
+      throw new Error('Settlement conflicts with resolved outcome');
+    if ((win && hashes.length !== members.length) || (!win && replacing))
+      throw new Error('Inconsistent round receipts');
 
     await prisma.$transaction(async (tx) => {
-      // Claim the transition before writing ledger rows, within the same transaction.
-      if (!replaceExistingPayouts) {
-        await tx.predictionRound.update({
-          where: { id: round.id, status: 'RESOLVED', settledAt: null },
-          data: { status: 'SETTLED', settledAt: now },
-        });
-      }
-      const hashes = payouts.flatMap((p) =>
-        p.redemptionTxHash ? [p.redemptionTxHash.toLowerCase()] : []
-      );
-      if (hashes.length > 0) {
+      const now = new Date();
+      // Serialize with any other finalizer. Use fresh member state since the
+      // caller's snapshot predates the per-wallet credits from this poll.
+      const current = await tx.predictionRound.update({
+        where: {
+          id: round.id,
+          status: replacing ? 'SETTLED' : 'RESOLVED',
+          settledAt: replacing ? round.settledAt : null,
+          conditionId: round.conditionId,
+          targetTokenId: round.targetTokenId,
+          targetOutcome: round.targetOutcome,
+          outcome: round.outcome,
+        },
+        data: {
+          status: 'SETTLED',
+          outcome: resolution.outcome,
+          resolvedAt: resolution.resolvedAt ?? round.resolvedAt ?? now,
+          settledAt: round.settledAt ?? now,
+          redemptionError: null,
+        },
+        select: {
+          members: {
+            where: { OR: [{ orderStatus: null }, { orderStatus: { not: 'RELEASED' } }] },
+          },
+          ledgerEntries: { where: { type: 'PAYOUT' } },
+        },
+      });
+      await requireNoPendingRedemptions(tx, round.id);
+      if (current.members.length !== members.length)
+        throw new Error('Settlement membership changed');
+
+      if (replacing) {
+        // Replace estimates only. A transfer hash identifies an actual credit
+        // and must never be deleted as part of historical reconciliation.
+        if (current.ledgerEntries.some((e) => e.txHash != null || !byUser.has(e.userId)))
+          throw new Error('Historical credit has receipt evidence, review required');
         const duplicate = await tx.predictionRoundMember.findFirst({
           where: {
             predictionRoundId: { not: round.id },
@@ -430,214 +571,108 @@ export class ChainWorkerDBController {
           },
           select: { id: true },
         });
-        if (duplicate || new Set(hashes).size !== hashes.length) {
-          throw new Error('Redemption receipt already assigned to another payout');
-        }
-      }
-      if (replaceExistingPayouts) {
-        await tx.ledgerEntry.deleteMany({
-          where: {
-            predictionRoundId: round.id,
-            type: 'PAYOUT',
-          },
+        const prior = await tx.ledgerEntry.findFirst({
+          where: { type: 'PAYOUT', txHash: { in: hashes, mode: 'insensitive' } },
+          select: { id: true },
         });
+        if (duplicate || prior)
+          throw new Error('Redemption receipt already assigned to another payout');
+        await tx.ledgerEntry.deleteMany({
+          where: { id: { in: current.ledgerEntries.map((e) => e.id) }, txHash: null },
+        });
+      } else if (current.ledgerEntries.length !== hashes.length) {
+        throw new Error('Expected one payout per verified receipt');
       }
 
-      await requireNoPendingRedemptions(tx, round.id);
-      const existingPayouts = await tx.ledgerEntry.findMany({
-        where: {
-          predictionRoundId: round.id,
-          type: 'PAYOUT',
-        },
-        select: { userId: true },
-      });
-      const existingPayoutUsers = new Set(existingPayouts.map((entry) => entry.userId));
-
-      const ledgerEntries: Array<{
-        safeAddress: string;
-        clubWalletId?: string | null;
-        clubId: string;
-        userId: string;
-        predictionRoundId: string;
-        type: LedgerEntryType;
-        amount: string;
-        asset: string;
-        metadata?: Prisma.InputJsonValue;
-        txHash?: string | null;
-        createdAt?: Date;
-      }> = [];
-
-      const memberUpdates = members.map((member) => {
-        const payout = payoutByUser.get(member.userId);
-        if (!payout) return null;
-        const payoutAmount = payout.payoutAmount;
-        const pnlAmount =
-          payout.pnlAmount ?? (BigInt(payoutAmount) - BigInt(member.commitAmount)).toString();
-        const redeemedAmount = payout.redeemedAmount ?? payoutAmount;
-
-        if (!existingPayoutUsers.has(member.userId) && BigInt(payoutAmount) > 0n) {
-          const safeAddress = member.clubWallet?.polymarketSafeAddress;
-          if (!safeAddress) {
-            throw new Error(`Missing club wallet for user ${member.userId}`);
-          }
-          const clubWalletId = member.clubWallet?.id;
-          ledgerEntries.push({
-            safeAddress,
-            clubWalletId,
-            clubId: round.clubId,
-            userId: member.userId,
-            predictionRoundId: round.id,
-            type: 'PAYOUT',
-            amount: payoutAmount,
-            asset: payout.asset ?? 'USDC.e',
-            txHash: payout.redemptionTxHash ?? null,
-            metadata: { source: payoutSource } as Prisma.InputJsonValue,
-            createdAt: now,
+      for (const member of current.members) {
+        const payout = byUser.get(member.userId);
+        if (!payout) throw new Error('Missing member payout');
+        const pnlAmount = (BigInt(payout.payoutAmount) - BigInt(member.commitAmount)).toString();
+        if (!win) {
+          if (payout.payoutAmount !== '0') throw new Error('Missing payout receipt');
+          await tx.predictionRoundMember.update({
+            where: {
+              id: member.id,
+              settledAt: null,
+              redemptionTxHash: null,
+              redeemedAt: null,
+              redeemedAmount: '0',
+              redemptionAttempt: { equals: Prisma.DbNull },
+            },
+            data: {
+              payoutAmount: '0',
+              pnlAmount,
+              redeemedAt: now,
+              settledAt: now,
+              redemptionError: null,
+            },
           });
+          continue;
         }
 
-        if (member.settledAt && !replaceExistingPayouts) {
-          return null;
+        const hash = payout.redemptionTxHash?.toLowerCase();
+        if (
+          !validHash(hash) ||
+          member.redemptionTxHash?.toLowerCase() !== hash ||
+          (member.filledShares !== null && member.filledShares !== payout.payoutAmount) ||
+          payout.asset !== 'pUSD' ||
+          !member.redeemedAt ||
+          member.redeemedAmount !== payout.payoutAmount ||
+          BigInt(member.redeemedAmount) <= 0n
+        )
+          throw new Error('Missing verified redemption');
+
+        if (!replacing) {
+          const entry = current.ledgerEntries.find((e) => e.userId === member.userId);
+          if (
+            !member.settledAt ||
+            member.pnlAmount !== pnlAmount ||
+            member.payoutAmount !== payout.payoutAmount ||
+            entry?.txHash?.toLowerCase() !== hash ||
+            entry.amount !== member.payoutAmount ||
+            entry.asset !== 'pUSD'
+          )
+            throw new Error('Recorded payout does not match settled member');
+          continue;
         }
 
-        return tx.predictionRoundMember.update({
+        const wallet = members.find((m) => m.id === member.id)?.clubWallet;
+        const safeAddress = wallet?.polymarketSafeAddress;
+        if (!wallet || !safeAddress) throw new Error('Historical payout has no wallet');
+        await requireCommittedSafe(tx, round, member.userId, wallet.id, safeAddress);
+        await requireExclusivePosition(tx, round, member.userId, safeAddress);
+        await tx.predictionRoundMember.update({
           where: {
             id: member.id,
             redemptionAttempt: { equals: Prisma.DbNull },
-            ...(replaceExistingPayouts && {
-              redemptionError: pendingRepair,
-              redemptionTxHash: payout.redemptionTxHash,
-              redeemedAmount,
-            }),
+            redemptionError: pendingRepair,
+            redemptionTxHash: member.redemptionTxHash,
+            redeemedAmount: payout.payoutAmount,
           },
           data: {
-            payoutAmount,
+            payoutAmount: payout.payoutAmount,
             pnlAmount,
-            redeemedAmount,
-            redemptionTxHash: payout.redemptionTxHash ?? null,
             redemptionError: null,
-            redeemedAt:
-              payout.redeemedAt ?? (BigInt(payoutAmount) > 0n ? now : (member.redeemedAt ?? now)),
             settledAt: member.settledAt ?? now,
           },
         });
-      });
-
-      if (ledgerEntries.length > 0) {
-        await tx.ledgerEntry.createMany({ data: ledgerEntries });
-      }
-
-      const updates = memberUpdates.filter(Boolean);
-      if (updates.length > 0) {
-        await Promise.all(updates);
-      }
-
-      await tx.predictionRound.update({
-        where: { id: round.id, status: 'SETTLED' },
-        data: {
-          status: 'SETTLED',
-          outcome: resolution.outcome ?? null,
-          resolvedAt: resolution.resolvedAt ?? round.resolvedAt ?? now,
-          settledAt: round.settledAt ?? now,
-          redemptionError: null,
-        },
-      });
-    });
-  }
-
-  static async syncSettledRoundPayouts(
-    round: PendingRound,
-    members: RoundMember[],
-    payouts: MemberPayout[]
-  ): Promise<{ updatedMembers: number; createdPayoutEntries: number }> {
-    const payoutByUser = new Map(payouts.map((payout) => [payout.userId, payout]));
-    const missing = members.filter((member) => !payoutByUser.has(member.userId));
-    if (missing.length > 0) {
-      throw new Error(`Missing payouts for ${missing.length} members.`);
-    }
-
-    const now = new Date();
-
-    return prisma.$transaction(async (tx) => {
-      await requireNoPendingRedemptions(tx, round.id);
-      const existingPayouts = await tx.ledgerEntry.findMany({
-        where: {
-          predictionRoundId: round.id,
-          type: 'PAYOUT',
-        },
-        select: { userId: true },
-      });
-      const existingPayoutUsers = new Set(existingPayouts.map((entry) => entry.userId));
-
-      const ledgerEntries: Array<{
-        safeAddress: string;
-        clubWalletId?: string | null;
-        clubId: string;
-        userId: string;
-        predictionRoundId: string;
-        type: LedgerEntryType;
-        amount: string;
-        asset: string;
-        metadata?: Prisma.InputJsonValue;
-        txHash?: string | null;
-        createdAt?: Date;
-      }> = [];
-
-      let updatedMembers = 0;
-      for (const member of members) {
-        const payout = payoutByUser.get(member.userId);
-        if (!payout) continue;
-
-        const payoutAmount = payout.payoutAmount;
-        const pnlAmount =
-          payout.pnlAmount ?? (BigInt(payoutAmount) - BigInt(member.commitAmount)).toString();
-        const redeemedAmount = payout.redeemedAmount ?? payoutAmount;
-
-        if (!existingPayoutUsers.has(member.userId) && BigInt(payoutAmount) > 0n) {
-          const safeAddress = member.clubWallet?.polymarketSafeAddress;
-          if (!safeAddress) {
-            throw new Error(`Missing club wallet for user ${member.userId}`);
-          }
-          const clubWalletId = member.clubWallet?.id;
-          ledgerEntries.push({
-            safeAddress,
-            clubWalletId,
-            clubId: round.clubId,
-            userId: member.userId,
-            predictionRoundId: round.id,
-            type: 'PAYOUT',
-            amount: payoutAmount,
-            asset: payout.asset ?? 'USDC.e',
-            txHash: payout.redemptionTxHash ?? null,
-            metadata: { source: 'polymarket-payout-backfill' } as Prisma.InputJsonValue,
-            createdAt: now,
-          });
-        }
-
-        const payoutChanged = member.payoutAmount !== payoutAmount;
-        const pnlChanged = member.pnlAmount !== pnlAmount;
-        const redeemedChanged = member.redeemedAmount !== redeemedAmount;
-        if (!payoutChanged && !pnlChanged && !redeemedChanged) continue;
-
-        await tx.predictionRoundMember.update({
-          where: { id: member.id, redemptionAttempt: { equals: Prisma.DbNull } },
+        await tx.ledgerEntry.create({
           data: {
-            payoutAmount,
-            pnlAmount,
-            redeemedAmount,
-            redemptionTxHash: payout.redemptionTxHash ?? null,
-            redeemedAt: payout.redeemedAt ?? member.redeemedAt ?? now,
-            settledAt: member.settledAt ?? now,
+            id: 'redemption:' + hash,
+            userId: member.userId,
+            clubId: round.clubId,
+            predictionRoundId: round.id,
+            clubWalletId: wallet.id,
+            safeAddress,
+            type: 'PAYOUT',
+            amount: payout.payoutAmount,
+            asset: 'pUSD',
+            txHash: hash,
+            metadata: { source: options.payoutSource ?? 'polymarket-redemption-repair' },
+            createdAt: now,
           },
         });
-        updatedMembers += 1;
       }
-
-      if (ledgerEntries.length > 0) {
-        await tx.ledgerEntry.createMany({ data: ledgerEntries });
-      }
-
-      return { updatedMembers, createdPayoutEntries: ledgerEntries.length };
     });
   }
 }

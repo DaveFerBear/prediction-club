@@ -30,6 +30,7 @@ test('independent worker queues handle ties, disappearing cursor rows and new ar
 });
 
 function mockWinningPosition(t, redeem) {
+  t.mock.method(market, 'verifySavedRedemption', async () => {});
   t.mock.method(market, 'fetchMarketResolutionDetails', async () => ({
     isResolved: true,
     winnerTokenId: '1',
@@ -138,4 +139,81 @@ test('RESOLVED rounds share the live checkpoint path with historical repair', as
   assert.equal((await repairHistoricalRound(r, false)).status, 'repaired');
   const payouts = await entries(r.id, 'PAYOUT');
   assert.deepEqual(payouts.map((p) => p.txHash).sort(), [hash(40), hash(41)]);
+});
+
+test('one empty live wallet cannot block another wallet through the repair command', async (t) => {
+  const r = await round('live-partial', 'RESOLVED', { userIds: ['admin', 'member'] });
+  const balances = mockWinningPosition(t, async ({ member }) =>
+    member.userId === 'admin' ? null : receipt(45)
+  );
+  balances.mock.mockImplementation(async ({ member }) =>
+    member.userId === 'admin' ? 0n : 1500000n
+  );
+  assert.equal((await repairHistoricalRound(r)).status, 'skipped');
+  await assert.rejects(repairHistoricalRound(r, false), /No verified payout/);
+  const credits = await entries(r.id, 'PAYOUT');
+  assert.deepEqual(
+    credits.map((e) => e.userId),
+    ['member']
+  );
+  const [waiting, settled] = await worker.getRoundMembers(r.id);
+  assert.equal(waiting.settledAt, null);
+  assert.ok(settled.settledAt);
+});
+
+test('both preview and execution reject a legacy sweep spanning two estimated payouts', async (t) => {
+  const winners = [];
+  const redeem = async () => assert.fail('No Safe transaction for ambiguous shares');
+  const balances = mockWinningPosition(t, redeem);
+  balances.mock.mockImplementation(async () => 5000000n);
+  for (const [id, paid] of [
+    ['legacy-A', '2000000'],
+    ['legacy-B', '3000000'],
+  ]) {
+    await round(id, 'SETTLED', { asset: 'USDC.e', paid });
+    const r = await db.predictionRound.update({
+      where: { id },
+      data: { conditionId: hash(123), outcome: 'Yes' },
+    });
+    winners.push(r);
+    await db.ledgerEntry.create({
+      data: {
+        safeAddress: addr(20),
+        asset: 'USDC.e',
+        type: 'PAYOUT',
+        amount: paid,
+        userId: 'admin',
+        clubId: r.clubId,
+        predictionRoundId: id,
+      },
+    });
+  }
+  for (const r of winners) {
+    await assert.rejects(repairHistoricalRound(r, true), /Multiple unverified claims/);
+    await assert.rejects(repairHistoricalRound(r, false), /Multiple unverified claims/);
+  }
+  const credits = await db.ledgerEntry.findMany({
+    where: { type: 'PAYOUT', predictionRoundId: { in: winners.map((r) => r.id) } },
+    select: { amount: true },
+  });
+  assert.deepEqual(credits.map((e) => e.amount).sort(), ['2000000', '3000000']);
+  assert.equal(balances.mock.callCount(), 0);
+});
+
+test('a historical command cannot bypass prior pUSD order reconciliation', async (t) => {
+  const r = await round('unconfirmed', 'RESOLVED');
+  await db.predictionRoundMember.update({
+    where: { id: 'unconfirmed-admin' },
+    data: {
+      orderStatus: 'matched',
+      orderId: hash(30),
+    },
+  });
+  const balances = mockWinningPosition(t, async () => assert.fail('never submit'));
+  for (const preview of [true, false]) {
+    const result = await repairHistoricalRound(r, preview);
+    assert.equal(result.status, 'skipped');
+    assert.match(result.reason, /reconciliation/);
+  }
+  assert.equal(balances.mock.callCount(), 0);
 });
