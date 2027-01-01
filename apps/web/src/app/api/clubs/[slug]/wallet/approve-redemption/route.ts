@@ -17,7 +17,7 @@ const approval = z
   .object({
     walletId: z.string().min(1),
     roundId: z.string().min(1),
-    intent: z.literal('approve-negative-risk-redemption'),
+    intent: z.enum(['approve-standard-redemption', 'approve-negative-risk-redemption']),
   })
   .strict();
 
@@ -66,14 +66,15 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
       safe,
       roundId,
     });
-    if (!eligible) {
+    if (!eligible || body.data.intent !== `approve-${eligible.adapter}-redemption`) {
       return apiError(
         'NO_REDEMPTION',
-        'No eligible winning position remains. Refresh the treasury.',
+        'The selected payout or its required permission changed. Refresh the treasury.',
         409
       );
     }
     await approveClubRedemption({
+      adapter: eligible.adapter,
       organizationId: user.turnkeySubOrgId,
       walletAccountId: wallet.turnkeyWalletAccountId,
       walletAddress: wallet.turnkeyWalletAddress,

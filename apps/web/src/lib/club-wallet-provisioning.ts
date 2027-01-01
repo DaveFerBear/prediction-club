@@ -9,7 +9,11 @@ import { toAccount } from 'viem/accounts';
 import { polygon, polygonAmoy } from 'viem/chains';
 import { POLYMARKET_CHAIN_ID, POLYMARKET_CLOB_URL } from '@/lib/polymarket';
 import { buildApprovalTransactions, readTradingStatus } from './polymarket-collateral';
-import { isRedemptionApproved, redemptionApprovalTransaction } from './club-redemption';
+import {
+  isRedemptionApproved,
+  redemptionApprovalTransaction,
+  type RedemptionAdapter,
+} from './club-redemption';
 import { signDigestWithTurnkey } from '@/lib/turnkey-server';
 
 const addressPattern = /^0x[a-fA-F0-9]{40}$/;
@@ -154,7 +158,7 @@ export async function ensureClubWalletSafeAddress(
 }
 
 export async function approveClubRedemption(
-  input: TurnkeyRelaySignerInput & { safeAddress: Address }
+  input: TurnkeyRelaySignerInput & { safeAddress: Address; adapter: RedemptionAdapter }
 ) {
   const factory = getContractConfig(POLYMARKET_CHAIN_ID).SafeContracts.SafeFactory;
   const derived = deriveSafe(input.walletAddress, factory);
@@ -164,12 +168,12 @@ export async function approveClubRedemption(
   ) {
     throw new Error('Invalid club Safe');
   }
-  if (await isRedemptionApproved(input.safeAddress)) return;
+  if (await isRedemptionApproved(input.safeAddress, input.adapter)) return;
   const response = await createRelayClient(input).execute(
-    [redemptionApprovalTransaction()],
+    [redemptionApprovalTransaction(input.adapter)],
     'club-wallet-redemption-approval'
   );
-  if (!(await response.wait()) || !(await isRedemptionApproved(input.safeAddress))) {
+  if (!(await response.wait()) || !(await isRedemptionApproved(input.safeAddress, input.adapter))) {
     throw new Error('Could not verify redemption approval');
   }
 }

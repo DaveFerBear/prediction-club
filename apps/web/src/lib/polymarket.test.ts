@@ -7,9 +7,9 @@ import { buildApprovalTransactions, tradingStatus } from './polymarket-collatera
 import { getPusdTokenAddress } from './polymarket';
 import { fetchPriceHistory } from './polymarket-history';
 import { readPrice } from './polymarket-prices';
-import { matchesRedemptionWinner, redemptionApprovalTransaction } from './club-redemption';
+import { adapterForWinner, redemptionApprovalTransaction } from './club-redemption';
 
-test('redemption requires the exact closed, undisputed negative-risk CTF winning position', () => {
+test('redemption selects the adapter only for an exact closed, undisputed CTF winner', () => {
   const conditionId = '0x' + 'ac'.repeat(32);
   const round = { conditionId, targetTokenId: '2', targetOutcome: 'No', outcome: 'No' };
   const market = {
@@ -23,32 +23,40 @@ test('redemption requires the exact closed, undisputed negative-risk CTF winning
       { token_id: '2', outcome: 'No', winner: true },
     ],
   };
-  assert.ok(matchesRedemptionWinner(round, market));
+  assert.equal(adapterForWinner(round, market), 'negative-risk');
+  assert.equal(adapterForWinner(round, { ...market, neg_risk: false }), 'standard');
   for (const patch of [
     { version: 'v2' },
     { version: undefined },
     { closed: false },
     { accepting_orders: true },
-    { neg_risk: false },
+    { neg_risk: undefined },
+    { neg_risk: 'false' },
+    { neg_risk: null },
     { condition_id: '0x' + 'bc'.repeat(32) },
     { tokens: market.tokens.map((t) => ({ ...t, winner: true })) },
     { tokens: [market.tokens[1], market.tokens[1]] },
     { is_50_50_outcome: true },
     { uma_resolution_status: 'disputed' },
   ])
-    assert.equal(matchesRedemptionWinner(round, { ...market, ...patch }), false);
+    assert.equal(adapterForWinner(round, { ...market, ...patch }), null);
   for (const patch of [{ targetTokenId: '1' }, { outcome: 'Yes' }, { targetOutcome: 'Yes' }]) {
-    assert.equal(matchesRedemptionWinner({ ...round, ...patch }, market), false);
+    assert.equal(adapterForWinner({ ...round, ...patch }, market), null);
   }
 });
 
-test('the redemption transaction grants only the negative-risk collateral adapter CTF access', () => {
-  const tx = redemptionApprovalTransaction();
-  assert.equal(tx.to, contracts.ctf);
-  assert.equal(tx.value, '0');
-  const decoded = decodeFunctionData({ abi: erc1155Abi, data: tx.data });
-  assert.equal(decoded.functionName, 'setApprovalForAll');
-  assert.deepEqual(decoded.args, [contracts.negRiskCollateralAdapter, true]);
+test('redemption grants CTF access to only the selected collateral adapter', () => {
+  for (const [adapter, operator] of [
+    ['standard', contracts.collateralAdapter],
+    ['negative-risk', contracts.negRiskCollateralAdapter],
+  ] as const) {
+    const tx = redemptionApprovalTransaction(adapter);
+    assert.equal(tx.to, contracts.ctf);
+    assert.equal(tx.value, '0');
+    const decoded = decodeFunctionData({ abi: erc1155Abi, data: tx.data });
+    assert.equal(decoded.functionName, 'setApprovalForAll');
+    assert.deepEqual(decoded.args, [operator, true]);
+  }
 });
 
 test('new collateral is Polygon pUSD and never the old USDC.e override', () => {

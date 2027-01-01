@@ -31,13 +31,14 @@ function Redemption({ setup }: { setup: ClubSetup }) {
     <div className="space-y-2 rounded-lg border p-3">
       <p className="text-sm font-medium">Winning prediction · {pending.title}</p>
       <p className="text-sm">
-        To collect this payout, allow Polymarket’s redemption contract to move all outcome tokens in
-        this club wallet until you revoke permission. This doesn’t allow pUSD spending.
+        To collect this payout, allow Polymarket’s {pending.adapter} redemption adapter to move all
+        outcome tokens in this club wallet until you revoke permission. This doesn’t allow pUSD
+        spending.
       </p>
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">How redemption works</summary>
-        The negative-risk redemption adapter uses this permission to exchange winning positions for
-        pUSD. Settlement will retry automatically after approval.
+        The adapter exchanges winning positions for pUSD. Settlement will retry automatically after
+        approval for all wins in this wallet that use the same adapter.
       </details>
       <Button
         size="sm"

@@ -2,6 +2,7 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 import { useSWRConfig } from 'swr';
 import type { ApiResponse } from '@prediction-club/shared';
+import type { RedemptionAdapter } from '@/lib/club-redemption';
 import { refreshClubBalances } from '@/lib/refresh-club-balances';
 import { ApiError, useApi } from './use-api';
 
@@ -20,11 +21,15 @@ type ClubWalletPayload = {
     balance: string;
     pUsdBalance: string | null;
     awaitingSettlementRoundIds: string[];
-    redemptionApproval: { roundId: string; title: string } | 'unavailable' | null;
+    redemptionApproval:
+      | { roundId: string; title: string; adapter: RedemptionAdapter }
+      | 'unavailable'
+      | null;
   } | null;
 };
 
 type Approval = { walletId: string; roundId: string };
+type ApprovalRequest = Approval & { intent: `approve-${RedemptionAdapter}-redemption` };
 
 export type ClubWalletSummary = NonNullable<ClubWalletPayload['wallet']>;
 
@@ -72,13 +77,13 @@ export function useClubWallet(slug?: string) {
     await mutate(clubWalletKey(slug));
   };
 
-  const redemption = useSWRMutation<ApiResponse<Approval>, Error, string | null, Approval>(
+  const redemption = useSWRMutation<ApiResponse<Approval>, Error, string | null, ApprovalRequest>(
     key ? `${key}/approve-redemption` : null,
-    (url: string | null, { arg }: { arg: Approval }) => {
+    (url: string | null, { arg }: { arg: ApprovalRequest }) => {
       if (!url) throw new Error('Sign in before approving redemption.');
       return fetch<ApiResponse<Approval>>(url, {
         method: 'POST',
-        body: JSON.stringify({ ...arg, intent: 'approve-negative-risk-redemption' }),
+        body: JSON.stringify(arg),
       });
     }
   );
@@ -107,7 +112,11 @@ export function useClubWallet(slug?: string) {
     const pending = wallet?.redemptionApproval;
     if (!key || !wallet || !pending || pending === 'unavailable') return;
     await redemption.trigger(
-      { walletId: wallet.id, roundId: pending.roundId },
+      {
+        walletId: wallet.id,
+        roundId: pending.roundId,
+        intent: `approve-${pending.adapter}-redemption`,
+      },
       { throwOnError: false }
     );
     await mutate(key);

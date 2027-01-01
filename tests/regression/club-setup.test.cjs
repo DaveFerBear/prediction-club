@@ -224,15 +224,21 @@ test('treasury keeps withdrawal and refresh available when new orders pause, and
 });
 
 test('payout consent shows the lasting scope before the action and preserves verification failures', () => {
-  const wallet = { ...ready, redemptionApproval: { title: 'Club pick', roundId: 'round' } };
-  const markup = treasury('approval', wallet);
-  const visible = markup.replace(/<details.*?<\/details>/g, '');
-  assert.match(
-    visible,
-    /move all outcome tokens .*until you revoke permission.*Approve redemption/
-  );
-  assert.match(visible, /doesn’t allow pUSD spending/);
-  assert.match(treasury('paused', wallet, true), /Waiting for settlement/);
+  for (const adapter of ['standard', 'negative-risk']) {
+    const wallet = {
+      ...ready,
+      redemptionApproval: { title: 'Club pick', roundId: 'round', adapter },
+    };
+    const markup = treasury('approval', wallet);
+    const visible = markup.replace(/<details.*?<\/details>/g, '');
+    assert.ok(visible.includes(`${adapter} redemption adapter`));
+    assert.match(
+      visible,
+      /move all outcome tokens .*until you revoke permission.*Approve redemption/
+    );
+    assert.match(visible, /doesn’t allow pUSD spending/);
+    assert.match(treasury('paused', wallet, true), /Waiting for settlement/);
+  }
   const unavailable = treasury('unavailable', { ...ready, redemptionApproval: 'unavailable' });
   assert.match(unavailable, /Refresh to try again/);
   assert.doesNotMatch(unavailable, /Approve redemption|1\.369862/);

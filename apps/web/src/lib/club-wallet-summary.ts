@@ -51,10 +51,16 @@ export async function clubWalletSummary(wallet: Wallet) {
     wallet.provisioningStatus === 'READY' &&
     safe &&
     isAddress(safe) &&
-    trading?.missingOperators.includes(contracts.negRiskCollateralAdapter)
-      ? await pendingRedemption({ userId: wallet.userId, clubId: wallet.clubId, safe }).catch(
-          () => 'unavailable' as const
-        )
+    awaitingSettlement.length > 0 &&
+    trading?.missingOperators.some(
+      (op) => op === contracts.collateralAdapter || op === contracts.negRiskCollateralAdapter
+    )
+      ? await pendingRedemption({
+          userId: wallet.userId,
+          clubId: wallet.clubId,
+          safe,
+          missingOperators: trading.missingOperators,
+        }).catch(() => 'unavailable' as const)
       : null;
   return {
     id: wallet.id,

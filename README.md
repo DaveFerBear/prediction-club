@@ -340,7 +340,7 @@ The worker writes `/tmp/chainworker-heartbeat` after each complete poll. Docker 
 
 The production Cloud Monitoring policy opens incidents in Monitoring only. The `chainworker_poll_completed` counter matches both types of completed poll. The policy checks for fewer than one poll over five minutes, retests for one minute and treats missing data as a violation. Update the metric filter if replacing the VM changes its instance ID.
 
-For an individual round failure, search the Docker log for the round ID. For a negative-risk CTF win awaiting adapter permission, the affected wallet owner can review **Approve redemption** in Club Treasury. This grants the negative-risk collateral adapter operator access to all CTF holdings in that Safe until revoked. It gives no pUSD spending allowance. The worker retries on the next poll. Never restart a second worker or reset an uncertain submission to force a retry.
+For an individual round failure, search the Docker log for the round ID. For a CTF win awaiting permission, the wallet owner can review **Approve redemption** in Club Treasury. The server verifies the winner and selects the standard or negative-risk collateral adapter for that market. Each approval lets the named adapter move all CTF holdings in that Safe until revoked. It gives no pUSD spending allowance. One approval covers all wins using that adapter in the same Safe. The worker retries on the next poll. Verify each payout separately. Never restart a second worker or reset an uncertain submission to force a retry.
 
 Tail logs on the VM:
 
