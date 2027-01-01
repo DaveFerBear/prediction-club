@@ -29,9 +29,11 @@ const closedMarket = z.object({
   closed: z.literal(true),
   accepting_orders: z.literal(false),
   tokens: z.tuple([token, token]),
-  is_50_50_outcome: z.literal(false).nullish(),
+  is_50_50_outcome: z.boolean().nullish(),
   error: z.never().nullish(),
   status: z.string().nullish(),
+  resolutionStatus: z.string().nullish(),
+  resolution_status: z.string().nullish(),
   umaResolutionStatus: z.string().nullish(),
   uma_resolution_status: z.string().nullish(),
 });
@@ -39,22 +41,45 @@ const closedMarket = z.object({
 export function adapterForWinner(round: Winner, response: unknown): RedemptionAdapter | null {
   const market = closedMarket.safeParse(response);
   if (!market.success) return null;
-  const { condition_id, tokens, status, umaResolutionStatus, uma_resolution_status } = market.data;
+  const {
+    condition_id,
+    tokens,
+    status,
+    resolutionStatus,
+    resolution_status,
+    umaResolutionStatus,
+    uma_resolution_status,
+  } = market.data;
   if (
-    [status, umaResolutionStatus, uma_resolution_status].some((s) => /propos|disput/i.test(s ?? ''))
+    [status, resolutionStatus, resolution_status, umaResolutionStatus, uma_resolution_status].some(
+      (s) => /propos|disput/i.test(s ?? '')
+    )
   )
     return null;
   const label = round.targetOutcome.trim().toLowerCase();
-  const matches =
-    condition_id.toLowerCase() === round.conditionId.toLowerCase() &&
-    label === round.outcome?.trim().toLowerCase() &&
-    tokens[0].winner !== tokens[1].winner &&
-    tokens[0].token_id !== tokens[1].token_id &&
-    tokens[0].outcome.toLowerCase() !== tokens[1].outcome.toLowerCase() &&
-    tokens.some(
-      (t) => t.winner && t.token_id === round.targetTokenId && t.outcome.toLowerCase() === label
-    );
-  if (!matches) return null;
+  const picked = tokens.find(
+    (t) => t.token_id === round.targetTokenId && t.outcome.toLowerCase() === label
+  );
+  if (
+    !picked ||
+    condition_id.toLowerCase() !== round.conditionId.toLowerCase() ||
+    tokens[0].token_id === tokens[1].token_id ||
+    tokens[0].outcome.toLowerCase() === tokens[1].outcome.toLowerCase() ||
+    tokens.some((t) => t.outcome === '50/50')
+  )
+    return null;
+  // The worker reserves 50/50 for an equal payout on both tokens. Neither
+  // a missing winner nor a split flag alone authorizes a wallet approval.
+  if (round.outcome === '50/50') {
+    if (market.data.is_50_50_outcome !== true || tokens.some((t) => t.winner)) return null;
+  } else if (
+    market.data.is_50_50_outcome ||
+    !picked.winner ||
+    tokens.every((t) => t.winner) ||
+    label !== round.outcome?.trim().toLowerCase()
+  ) {
+    return null;
+  }
   return market.data.neg_risk ? 'negative-risk' : 'standard';
 }
 
@@ -117,7 +142,9 @@ export async function pendingRedemption(input: {
       functionName: 'balanceOf',
       args: [input.safe, BigInt(round.targetTokenId)],
     });
-    if (balance > 0n)
+    // CTF rounds down per token in base units.
+    const payout = round.outcome === '50/50' ? balance / 2n : balance;
+    if (payout > 0n)
       return { roundId: round.id, title: round.marketTitle || round.marketSlug, adapter };
   }
   return null;

@@ -167,7 +167,7 @@ export function computeClubPerformance(
 /**
  * Compute the effective current price for an open position.
  * - COMMITTED: use live midpoint from Polymarket CLOB.
- * - RESOLVED: use 1.0 (win) or 0.0 (loss) based on outcome vs target.
+ * - RESOLVED: each share pays 1.0 for a win, 0.5 for a split, or zero for a loss.
  */
 function getEffectivePrice(
   member: OpenRoundMemberLike,
@@ -176,6 +176,7 @@ function getEffectivePrice(
   const { status, outcome, targetOutcome, targetTokenId } = member.predictionRound;
 
   if (status === 'RESOLVED' && outcome != null) {
+    if (outcome === '50/50') return 0.5;
     return outcome.trim().toLowerCase() === targetOutcome.trim().toLowerCase() ? 1.0 : 0.0;
   }
 

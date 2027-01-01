@@ -81,6 +81,32 @@ test('the question only drops a suffix that repeats the club pick', () => {
   assert.equal(predictionCopy({ ...pick, targetOutcome: 'Yes' }).question, pick.marketTitle);
 });
 
+test('equal settlements have a neutral label and value either outcome at half a unit per share', () => {
+  const { computeClubPerformanceFromRounds } = require('@/lib/performance');
+  const now = new Date('2026-02-16T23:58:13.000Z');
+  for (const targetOutcome of ['Yes', 'No']) {
+    const predictionRound = {
+      createdAt: now,
+      marketTitle: 'Club pick',
+      outcome: '50/50',
+      status: 'RESOLVED',
+      targetOutcome,
+    };
+    assert.equal(predictionLabel(predictionRound).text, '50/50 split · payout pending');
+    const settled = predictionLabel({ ...predictionRound, status: 'SETTLED' });
+    assert.equal(settled.text, '50/50 split');
+    assert.equal(settled.variant, 'secondary');
+    assert.match(predictionCopy(predictionRound).explanation, /0\.50 pUSD/);
+    const { unrealizedPnl, simpleReturn } = computeClubPerformanceFromRounds([], 30, now, {
+      members: [{ predictionRound, commitAmount: '1000000', orderPrice: '0.25' }],
+      prices: new Map(),
+    });
+    // Four shares settling at 0.50 yield a 1 pUSD gain on 1 pUSD staked.
+    assert.equal(unrealizedPnl, '1000000');
+    assert.equal(simpleReturn, 1);
+  }
+});
+
 test('half-point totals explain the club pick separately from the actual result', () => {
   const pick = { marketTitle: 'A vs. B: O/U 4.5', targetOutcome: 'Under', outcome: 'Over' };
   const display = predictionCopy(pick);

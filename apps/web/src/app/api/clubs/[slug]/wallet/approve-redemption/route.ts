@@ -28,7 +28,7 @@ export async function POST(request: NextRequest, { params }: { params: { slug: s
       return validationError('Expected a JSON approval request.');
     }
     const body = approval.safeParse(await request.json().catch(() => null));
-    if (!body.success) return validationError('Select a winning prediction in Club Treasury.');
+    if (!body.success) return validationError('Select a pending payout in Club Treasury.');
     const { walletId, roundId } = body.data;
     const wallet = await prisma.clubWallet.findFirst({
       where: {

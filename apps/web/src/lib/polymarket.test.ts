@@ -45,6 +45,60 @@ test('redemption selects the adapter only for an exact closed, undisputed CTF wi
   }
 });
 
+test('split approvals require the exact CTF position and a final 50/50 result on both sides', () => {
+  const conditionId = '0x' + 'ac'.repeat(32);
+  const round = { conditionId, targetTokenId: '2', targetOutcome: 'Blitzkrieg', outcome: '50/50' };
+  const market = {
+    condition_id: conditionId,
+    version: 'v1',
+    closed: true,
+    accepting_orders: false,
+    neg_risk: false,
+    is_50_50_outcome: true,
+    tokens: [
+      { token_id: '1', outcome: 'SportsBetExpert', winner: false },
+      { token_id: '2', outcome: 'Blitzkrieg', winner: false },
+    ],
+  };
+  assert.equal(adapterForWinner(round, market), 'standard');
+  assert.equal(adapterForWinner(round, { ...market, neg_risk: true }), 'negative-risk');
+  assert.equal(
+    adapterForWinner({ ...round, targetTokenId: '1', targetOutcome: 'SportsBetExpert' }, market),
+    'standard'
+  );
+  for (const patch of [
+    { version: 'v2' },
+    { version: undefined },
+    { closed: false },
+    { accepting_orders: true },
+    { neg_risk: undefined },
+    { condition_id: '0x' + 'bc'.repeat(32) },
+    { tokens: [{ ...market.tokens[0], winner: true }, market.tokens[1]] },
+    { tokens: [market.tokens[0], { ...market.tokens[1], winner: true }] },
+    { tokens: [market.tokens[1], market.tokens[1]] },
+    { tokens: [{ ...market.tokens[0], outcome: '50/50' }, market.tokens[1]] },
+    { is_50_50_outcome: false },
+    { is_50_50_outcome: undefined },
+    { is_50_50_outcome: 'true' },
+    { resolution_status: 'disputed' },
+    { resolutionStatus: 'proposed' },
+    { uma_resolution_status: 'disputed' },
+    { umaResolutionStatus: 'proposed' },
+    { status: 'proposed' },
+  ]) {
+    assert.equal(adapterForWinner(round, { ...market, ...patch }), null);
+  }
+  for (const patch of [
+    { targetTokenId: '1' },
+    { targetOutcome: 'SportsBetExpert' },
+    { outcome: 'Blitzkrieg' },
+    { outcome: ' 50/50 ' },
+    { outcome: null },
+  ]) {
+    assert.equal(adapterForWinner({ ...round, ...patch }, market), null);
+  }
+});
+
 test('redemption grants CTF access to only the selected collateral adapter', () => {
   for (const [adapter, operator] of [
     ['standard', contracts.collateralAdapter],

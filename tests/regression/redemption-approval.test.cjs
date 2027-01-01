@@ -56,7 +56,7 @@ beforeEach(() => {
   shares = new Map(markets.map(({ token }) => [token, 1000000n]));
 });
 
-function mockMarkets(t) {
+function mockMarkets(t, split = false) {
   t.mock.method(global, 'fetch', async (url) => {
     const market = markets.find(
       (m) => url === rpc.POLYMARKET_CLOB_URL + '/markets/' + m.conditionId
@@ -66,10 +66,11 @@ function mockMarkets(t) {
       version: 'v1',
       condition_id: market.conditionId,
       neg_risk: market.id === 'negative-risk',
+      is_50_50_outcome: split,
       closed: true,
       accepting_orders: false,
       tokens: [
-        { token_id: String(market.token), outcome: 'Yes', winner: true },
+        { token_id: String(market.token), outcome: 'Yes', winner: !split },
         { token_id: '99', outcome: 'No', winner: false },
       ],
     });
@@ -140,4 +141,25 @@ test('redemption summary skips approved winners and shows only the next missing 
   approved.add(contracts.negRiskCollateralAdapter);
   assert.equal(await pending(), null);
   assert.deepEqual(approvals, []);
+});
+
+test('a verified split enables approval only when it pays at least one base unit', async (t) => {
+  mockMarkets(t, true);
+  await db.predictionRound.update({ where: { id: 'standard' }, data: { outcome: '50/50' } });
+  t.after(async () => {
+    await db.predictionRound.update({ where: { id: 'standard' }, data: { outcome: 'Yes' } });
+  });
+  const pending = async () => (await clubWalletSummary(wallet)).redemptionApproval;
+  shares.set(11n, 1n);
+  assert.equal(await pending(), null);
+  assert.equal((await post()).status, 409);
+  shares.set(11n, 2n);
+  assert.equal((await pending()).adapter, 'standard');
+  assert.equal((await post({ intent: 'approve-negative-risk-redemption' })).status, 409);
+  assert.deepEqual(approvals, []);
+  assert.equal((await post()).status, 200);
+  assert.deepEqual(
+    approvals.map((a) => a.adapter),
+    ['standard']
+  );
 });

@@ -48,6 +48,12 @@ export function predictionLabel(
         ? 'Resolved ' + dateText(new Date(resolved))
         : undefined;
       const pending = round.status === 'RESOLVED';
+      if (round.outcome === '50/50')
+        return {
+          text: pending ? '50/50 split · payout pending' : '50/50 split',
+          variant: 'secondary',
+          detail,
+        };
       if (!outcome || !target)
         return { text: pending ? 'Settlement pending' : 'Settled', variant: 'secondary', detail };
       if (outcome !== target)

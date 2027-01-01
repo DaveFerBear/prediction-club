@@ -9,6 +9,10 @@ export function predictionCopy(
   const suffix = ' — ' + pick;
   const question = title.endsWith(suffix) ? title.slice(0, -suffix.length) : title;
   const outcome = round.outcome?.trim();
+  const split =
+    round.outcome === '50/50'
+      ? 'Polymarket settled this market 50/50. Each share on either side pays 0.50 pUSD.'
+      : null;
 
   // A half-point match total has no tie. Keep other lines and market types verbatim.
   const total = /^([^:]+?) vs\. ([^:]+?): O\/U (\d{1,3})\.5$/i.exec(question);
@@ -23,9 +27,9 @@ export function predictionCopy(
       answer: pick.toLowerCase() === 'under' ? `No. ${line} or fewer.` : `Yes. ${minimum} or more.`,
       explanation: score
         ? `The combined score was ${score}. Polymarket calls this “${outcome} ${line}.5.”`
-        : null,
+        : split,
     };
   }
 
-  return { question, answer: /^(yes|no)$/i.test(pick) ? pick + '.' : pick, explanation: null };
+  return { question, answer: /^(yes|no)$/i.test(pick) ? pick + '.' : pick, explanation: split };
 }

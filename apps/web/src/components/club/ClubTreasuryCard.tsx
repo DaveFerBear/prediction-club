@@ -29,7 +29,7 @@ function Redemption({ setup }: { setup: ClubSetup }) {
   if (!pending) return null;
   return (
     <div className="space-y-2 rounded-lg border p-3">
-      <p className="text-sm font-medium">Winning prediction · {pending.title}</p>
+      <p className="text-sm font-medium">Pending payout · {pending.title}</p>
       <p className="text-sm">
         To collect this payout, allow Polymarket’s {pending.adapter} redemption adapter to move all
         outcome tokens in this club wallet until you revoke permission. This doesn’t allow pUSD
@@ -37,8 +37,8 @@ function Redemption({ setup }: { setup: ClubSetup }) {
       </p>
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer">How redemption works</summary>
-        The adapter exchanges winning positions for pUSD. Settlement will retry automatically after
-        approval for all wins in this wallet that use the same adapter.
+        The adapter exchanges winning and split positions for pUSD. After approval, settlement
+        retries automatically for all payouts in this wallet that use the same adapter.
       </details>
       <Button
         size="sm"
