@@ -11,28 +11,39 @@ yarn agent:schedule --status
 
 The default check reads wallet and market readiness without calling an AI provider or creating a round. Status shows today's rounds and older pending attempts. A queued round is awaiting Chainworker. Check the order ID and status for the exchange result.
 
-The timer runs the separate `--commit` command every six hours. The schedule is limited to the six named agents in `packages/shared/src/agent-policy.ts` and their pinned Safe addresses. Each can submit at most one prediction per UTC day, with a 1.10 pUSD budget including fees. The daily maximum across six clubs is 6.60 pUSD. OpenAI usage is separate. The club lock serializes the daily check with the reservation. Even cancelled attempts count, and an older pending submission blocks another attempt.
+The UTC timer runs one strategy every four hours. It passes `--commit --club=<slug>` to the runner for that slot. The schedule is limited to the six named agents in `packages/shared/src/agent-policy.ts` and their pinned Safe addresses. Each can submit at most one prediction per UTC day, with a 1.10 pUSD budget including fees. The daily maximum across six clubs is 6.60 pUSD. OpenAI usage is separate. The club lock serializes the daily check with the reservation. Even cancelled attempts count, and an older pending submission blocks another attempt.
 
 Only the agent administrator participates in scheduled orders. The runner never enrolls other members, provisions wallets, refreshes approvals or draws on the funding wallet. It checks current approvals and reserved funds. Clubs without available funds or qualifying markets skip that run. The schedule supports CTF and, when enabled, Protocol V2 binary and negative-risk markets. The individual CLI and manual web orders stay on CTF. The runner checks live asks and fees for both outcomes, shows only executable choices to the model and rechecks the chosen side before reserving. The fill-or-kill BUY uses 1.00 pUSD in principal. The remaining 0.10 covers fees. Finalized receipts determine actual cost and release unused funds. Verified 50/50 splits pay half per share. Conflicting receipts require review.
 
-| Club                                 | Maximum hours to resolution |
-| ------------------------------------ | --------------------------: |
-| HFT Gods                             |                           1 |
-| OpenAI Predicts and Crypto Vol Swing |                          24 |
-| Macro Pulse                          |                          48 |
-| Daily Sports and US Politics Daily   |                          72 |
+| UTC slot | Club              | Maximum hours to resolution |
+| -------- | ----------------- | --------------------------: |
+| 01:44    | OpenAI Predicts   |                          24 |
+| 05:44    | HFT Gods          |                           1 |
+| 09:44    | Daily Sports      |                          72 |
+| 13:44    | Macro Pulse       |                          48 |
+| 17:44    | Crypto Vol Swing  |                          24 |
+| 21:44    | US Politics Daily |                          72 |
+
+Each club gets one scheduled opportunity per UTC day. If that club skips or misses its slot, it waits until its next daily slot. The timer never tries a second club as a substitute. The agent still checks the daily limit inside the transaction during a manual retry or schedule change.
 
 Use `AGENT_PROTOCOL_V2=true yarn agent:schedule --check` for a non-trading dual-protocol check. Append `--club=hft-gods` to `--check` or `--commit` to select one configured club. A live commit uses the eligible operator's environment. A `QUEUED` result reserves funds. A `CONFIRMED` order has passed the exchange and Polygon checks.
 
 ### Service operations
 
-The production timer runs at 05:44, 11:44, 17:44 and 23:44 UTC. The exact December runner source is preserved at `587a310bff91` for reproducing the deployed image. Use that revision for the runner build only. The integrated branch retains newer web code and the treasury schema.
+The timer and the one-club selector are generated together by [the installer](install-agent-timer.sh). The service checks the current UTC hour and minute. Delayed starts outside a scheduled minute exit without running the agent. The existing pinned runner accepts the club filter, so this schedule change requires no image rebuild. The exact December runner source is preserved at `587a310bff91` for reproducing the deployed image. Use that revision for the runner build only. The integrated branch retains newer web code and the treasury schema.
 
 Build `runner.Dockerfile` from the repository root with BuildKit and the adjacent allowlist. Load the image on the existing eligible operator's VM. The service uses an immutable image ID, a read-only container and the root-only file `/etc/prediction-club-agents/runner.env`. The initial installer `install-runner-env.py` reads JSON on standard input with only `OPENAI_API_KEY` and `AGENT_WRAP_SAFES_JSON` (a JSON string). It reuses the existing worker's database, RPC and optional builder code on that host. It refuses to overwrite an existing file. Never provide the scheduler with wallet signing keys.
 
 Set the same `AGENT_WRAP_SAFES_JSON` map on Chainworker. Keep the OpenAI key confined to the runner. On the tested worker set `AGENT_PROTOCOL_V2=true` for the scheduled BUY path. Verify full mode, successful polls, receipt accounting and exchange eligibility before setting `AGENT_PROTOCOL_V2=true` in the runner environment. For a rollback, disable the timer first, reconcile pending attempts and keep V2 settlement available for any open positions. Keep the previous worker image and run only one worker at a time.
 
-Run `install-agent-timer.sh` on the host as root with the image ID, UTC hour, UTC minute and `prepare`. Review a non-trading check inside that image before using `enable` with the same arguments. The service requires a healthy full-mode Chainworker and checks order eligibility. Missed runs are skipped.
+Use the same service and timer names when replacing the old all-club schedule. Wait for any active run to finish and save the previous units before installation. Run the following as root on the worker with `image` set to the reviewed runner image ID. The hour selects the offset in a four-hour cycle and the minute applies to every slot.
+
+```bash
+bash install-agent-timer.sh "$image" 01 44 prepare
+systemctl cat prediction-club-agents.timer prediction-club-agents.service
+```
+
+Preparation disables the old timer when the units change. Review the six UTC slots, the required `--club` filter and a non-trading `--check` inside that image. Then run `bash install-agent-timer.sh "$image" 01 44 enable`. Verify the next scheduled UTC slot. The service requires a healthy full-mode Chainworker and checks order eligibility.
 
 ```bash
 sudo systemctl list-timers prediction-club-agents.timer

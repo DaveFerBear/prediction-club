@@ -11,9 +11,17 @@ action=$4
 [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Expected a local Docker image ID"
 [[ $2 =~ ^([0-9]|[01][0-9]|2[0-3])$ && $3 =~ ^[0-5]?[0-9]$ ]] || fail "Invalid UTC time"
 [[ $action == prepare || $action == enable ]] || fail "Invalid action"
-hour=$((10#$2 % 6))
-printf -v hours '%02d,%02d,%02d,%02d' "$hour" "$((hour+6))" "$((hour+12))" "$((hour+18))"
+# Build the calendar and selector together so every UTC slot has exactly one club.
+hour=$((10#$2 % 4))
 printf -v minute '%02d' "$((10#$3))"
+hours=
+slots=
+for slug in openai-predicts hft-gods daily-sports macro-pulse crypto-vol-swing us-politics-daily; do
+  printf -v hh '%02d' "$hour"
+  hours+="${hours:+,}$hh"
+  slots+="$hh:$minute) club=$slug ;; "
+  hour=$((hour+4))
+done
 
 name=prediction-club-agents
 units=("$name.service" "$name.timer")
@@ -38,7 +46,7 @@ trap 'rm -f "$stage/$name.service" "$stage/$name.timer"; rmdir "$stage"' EXIT
 cat > "$stage/$name.service" <<UNIT
 $marker
 [Unit]
-Description=Prediction Club scheduled agents
+Description=Run the Prediction Club strategy assigned to this UTC minute
 After=docker.service network-online.target
 
 [Service]
@@ -47,7 +55,11 @@ TimeoutStartSec=30min
 ExecStartPre=/usr/bin/test -f $settings
 ExecStartPre=/bin/bash -o pipefail -ec '/usr/bin/stat -c %%u:%%a $settings | /usr/bin/grep -Fxq 0:600'
 ExecStartPre=:/bin/bash -o pipefail -ec '/usr/bin/docker container inspect --format "\$1" prediction-chainworker | /usr/bin/grep -Fxq ready' -- '$worker_check'
-ExecStart=/usr/bin/docker run --rm --pull=never --name $name --init \\
+# An off-slot or delayed start must never run the unfiltered --commit command.
+ExecStart=:/bin/bash -euc 'now=\$(/usr/bin/date -u +%%H:%%M); \\
+    case "\$now" in $slots*) echo "[club-agents] No slot at \$now UTC"; exit 0 ;; esac; \\
+    exec /usr/bin/docker "\$@" --club="\$club"' -- \\
+    run --rm --pull=never --name $name --init \\
     --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \\
     --cap-drop=ALL --security-opt=no-new-privileges --user=node \\
     --cpus=0.5 --memory=512m --pids-limit=128 --env-file $settings \\
@@ -56,7 +68,7 @@ UNIT
 cat > "$stage/$name.timer" <<UNIT
 $marker
 [Unit]
-Description=Run Prediction Club agents every six hours UTC
+Description=Run one Prediction Club strategy every four hours UTC
 
 [Timer]
 OnCalendar=*-*-* $hours:$minute:00 UTC
