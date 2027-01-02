@@ -6,6 +6,7 @@ services:
       dockerfile: apps/predictor/Dockerfile
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?required}
+      TEAPAW_API_KEY: ${TEAPAW_API_KEY:?required}
       PREDICTOR_SERVICE_TOKEN: ${PREDICTOR_SERVICE_TOKEN:?required}
       PREDICTOR_WEB_ORIGIN: ${PREDICTOR_WEB_ORIGIN:?required}
       PREDICTOR_CLUBS_JSON: ${PREDICTOR_CLUBS_JSON:?required}

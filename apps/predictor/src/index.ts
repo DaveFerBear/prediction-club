@@ -21,12 +21,11 @@ async function run() {
   const { signal } = shutdown;
   const refreshRoster = await startRoster(settings, store, signal, log);
   log('started', {
-    source: 'teapaw',
+    source: 'teapaw-json',
     clubs: settings.clubs.length,
     accounts: settings.intervals.size,
     held: settings.total - settings.intervals.size,
     intervalMs: POLL_MS,
-    logOnly: true,
     databaseRoster: settings.databaseRoster,
   });
   const feed = runtime(settings, signal, log);

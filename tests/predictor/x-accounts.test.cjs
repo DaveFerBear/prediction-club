@@ -40,6 +40,7 @@ function setup(t) {
     ...env,
     PREDICTOR_WEB_ORIGIN: origin,
     PREDICTOR_SERVICE_TOKEN: token,
+    TEAPAW_API_KEY: 'tpk_' + 'a'.repeat(64),
     OPENAI_API_KEY: 'unused',
   });
 }
@@ -247,7 +248,7 @@ test('database roster loads once, refreshes atomically and retries daily reports
   const pinned = accounts.find((a) => a.handle === 'Jason');
   pinned.pollOverrideMinutes = 240;
   now += day;
-  store.state.feedPauseUntil = now + 100;
+  store.state.jsonPauseUntil = now + 100;
   await step();
   assert.equal(patches, 0);
   assert(worker.pollOverrides.has(pinned.authorId));

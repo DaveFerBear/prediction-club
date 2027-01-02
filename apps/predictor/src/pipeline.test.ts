@@ -310,7 +310,7 @@ test('a persisted cooldown halts the entire reader and leaves source progress un
   assert.equal(requests, 1);
   assert.equal(state.accounts['24'].through, start);
   assert.equal(state.accounts['12'].through, start);
-  assert.equal(state.feedPauseUntil, start + POLL_MS + 3600_000);
+  assert.equal(state.jsonPauseUntil, start + POLL_MS + 3600_000);
 });
 
 test('pending model work cannot block new reads or lose posts on restart', async (t) => {

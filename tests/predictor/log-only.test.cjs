@@ -15,6 +15,7 @@ test('TeaPaw → both agents → verified author → authenticated web request e
     PREDICTOR_WEB_ORIGIN: 'https://web.example',
     PREDICTOR_CLUBS_JSON: '{"roster":"fan-clubs-1000"}',
     PREDICTOR_SERVICE_TOKEN: 'test-log-only-token-'.repeat(2),
+    TEAPAW_API_KEY: 'tpk_' + 'a'.repeat(64),
     OPENAI_API_KEY: 'test-research-token',
     NEXT_PUBLIC_PREDICTION_ORDERS_ENABLED: 'true',
   };
@@ -90,12 +91,17 @@ test('TeaPaw → both agents → verified author → authenticated web request e
     const body = options.body ? JSON.parse(options.body) : undefined;
     requests.push([url.hostname, auth]);
     if (url.hostname === 'www.teapaw.org') {
-      assert.equal(url.pathname, '/kimmonismus/with_replies/rss');
-      const profile = 'https://www.teapaw.org/kimmonismus';
-      const item = (id) => `<item><title>Short…</title><dc:creator>@kimmonismus</dc:creator>
-        <link>${profile}/status/${id}</link><description><![CDATA[<p>${post.text}</p>]]></description></item>`;
-      return new Response(`<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
-        <link>${profile}</link>${item(post.id)}${item(idAt(-600_000))}</channel></rss>`);
+      assert.equal(url.pathname, '/api/users/kimmonismus/with_replies');
+      assert.equal(url.search, '');
+      assert.equal(options.redirect, 'error');
+      return Response.json({
+        data: [post.id, idAt(-600_000)].map((id) => ({
+          id,
+          text: post.text,
+          author: { id: post.author_id, username: 'kimmonismus' },
+        })),
+        meta: { result_count: 2 },
+      });
     }
     if (url.hostname === 'api.fxtwitter.com') {
       assert.equal(url.pathname, '/kimmonismus/status/' + post.id);
@@ -179,14 +185,14 @@ test('TeaPaw → both agents → verified author → authenticated web request e
   assert.equal(logged[0].rationale, review.explanation);
   assert.ok(logs.some((l) => l.event === 'submission' && l.kind === 'logged'));
   const credentials = {
-    'www.teapaw.org': null,
+    'www.teapaw.org': 'Bearer ' + env.TEAPAW_API_KEY,
     'api.fxtwitter.com': null,
     'api.openai.com': 'Bearer ' + env.OPENAI_API_KEY,
     'web.example': 'Bearer ' + env.PREDICTOR_SERVICE_TOKEN,
     'gamma-api.polymarket.com': null,
   };
   for (const [host, header] of requests) assert.equal(header, credentials[host]);
-  for (const key of [env.OPENAI_API_KEY, env.PREDICTOR_SERVICE_TOKEN]) {
+  for (const key of [env.OPENAI_API_KEY, env.PREDICTOR_SERVICE_TOKEN, env.TEAPAW_API_KEY]) {
     assert.ok(!JSON.stringify([logs, store.state]).includes(key));
   }
 });

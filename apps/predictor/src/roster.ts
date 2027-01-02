@@ -52,7 +52,7 @@ export async function startRoster(
     const now = Date.now();
     // During a reader cooldown or an agent outage, keep yesterday's ranking.
     const healthy =
-      (state.feedPauseUntil ?? 0) <= now &&
+      (state.jsonPauseUntil ?? 0) <= now &&
       !state.jobs.some((job) => job.failures) &&
       !state.outbox.some((entry) => entry.failures);
     if (healthy && now - (history.lastSync ?? 0) >= 24 * hour) {

@@ -86,6 +86,8 @@ function reviewJobs(posts: Post[], proposals: Proposal[]): Job[] {
 
 const maxReads = 30;
 const scanBudget = POLL_MS - 30_000;
+// 33 request starts fit the scan budget at an eight-second spacing.
+const recoveryPagesPerScan = 3;
 
 export async function ingest({ state, save }: Store, deps: Dependencies) {
   const now = deps.now();
@@ -107,6 +109,7 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
   // Each account can be polled at most once per scan, including after downtime.
   const slots = new Map<number, number>();
   const due = [];
+  const continuations = [];
   for (const [id, group] of accounts) {
     const cursor = (state.accounts[id] ??= { activated: now, through: now });
     const configured = deps.intervals.get(id)!;
@@ -116,7 +119,10 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
     const index = slots.get(minutes) ?? 0;
     slots.set(minutes, index + 1);
     const scheduled = schedule(cursor, minutes, index, now);
-    if (scheduled <= now) due.push({ ...group, cursor, minutes, scheduled, dormant });
+    const task = { ...group, cursor, minutes, scheduled, dormant };
+    if (scheduled <= now) due.push({ ...task, resumeOnly: false });
+    else if (cursor.recovery?.next && cursor.recovery.retryAfter <= now && !cursor.retryAfter)
+      continuations.push({ ...task, scheduled: cursor.recovery.retryAfter, resumeOnly: true });
   }
   // An older four-hour backlog must not defer a due 20- or 40-minute feed.
   // Keep regular and daily feeds together in age order so neither can starve.
@@ -126,17 +132,26 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
   let reads = 0,
     inputs = 0,
     filtered = 0;
-  for (const { account, clubs, cursor, minutes, dormant } of due.slice(0, maxReads)) {
+  // Continue the oldest eligible gaps after normal polling, at most once
+  // per author per tick. A large daily feed needn't wait another 24 hours.
+  continuations.sort((a, b) => a.scheduled - b.scheduled);
+  const work = [...due.slice(0, maxReads), ...continuations.slice(0, recoveryPagesPerScan)];
+  for (const { account, clubs, cursor, minutes, dormant, scheduled, resumeOnly } of work) {
     deps.signal.throwIfAborted();
     const start = deps.now();
-    if (start - now >= scanBudget || (state.feedPauseUntil ?? 0) > start) break;
+    if (start - now >= scanBudget || (state.jsonPauseUntil ?? 0) > start) break;
     const { authorId } = account;
     const through = cursor.pending ?? cursor.through;
     const since = Math.max(cursor.activated, start - MAX_SOURCE_AGE_MS);
-    const until = start - 15_000;
-    if (through < since)
+    const until = resumeOnly ? cursor.recovery!.until : start - 15_000;
+    if (resumeOnly && until <= since) {
+      delete cursor.recovery;
       deps.log('expired_window', { authorId, from: iso(through), until: iso(since) });
-    reads++;
+      continue;
+    }
+    if (!resumeOnly && through < since)
+      deps.log('expired_window', { authorId, from: iso(through), until: iso(since) });
+    if (!resumeOnly) reads++;
     let page: FeedRead;
     try {
       page = await deps.fetchPosts(account, {
@@ -144,16 +159,51 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
         through,
         until,
         anchors: cursor.anchors ?? [],
+        recovery: cursor.recovery,
+        resumeOnly,
       });
     } catch (error) {
       deps.signal.throwIfAborted();
       const reason = error instanceof FeedError ? error.message : 'unavailable';
-      if (error instanceof FeedError && error.pauseUntil) state.feedPauseUntil = error.pauseUntil;
-      cursor.retryAfter = now + Math.min(minutes, 40) * minute;
-      deps.log('source_error', { authorId, reason, pauseUntil: state.feedPauseUntil });
+      if (error instanceof FeedError && error.pauseUntil) state.jsonPauseUntil = error.pauseUntil;
+      const status = error instanceof FeedError ? error.status : undefined;
+      const pauseUntil = error instanceof FeedError ? error.pauseUntil : undefined;
+      if (resumeOnly) {
+        const gap = cursor.recovery!;
+        gap.failures = Math.min(6, gap.failures + 1);
+        gap.retryAfter = Math.max(
+          start + Math.min(40 * 2 ** (gap.failures - 1), 360) * minute,
+          pauseUntil ?? 0
+        );
+        // An invalid continuation needs a new head. Don't replay it on every tick.
+        if (reason === 'cursor_loop' || status === 400 || status === 422) gap.next = '';
+        deps.log('recovery_error', {
+          authorId,
+          minutes,
+          reason,
+          status,
+          pauseUntil,
+          retryAfter: gap.retryAfter,
+        });
+      } else {
+        cursor.failures = Math.min((cursor.failures ?? 0) + 1, 6);
+        const retryMinutes = Math.min(minutes, 40) * 2 ** (cursor.failures - 1);
+        cursor.retryAfter = now + Math.min(retryMinutes, Math.max(minutes, 240)) * minute;
+        deps.log('source_error', {
+          authorId,
+          minutes,
+          reason,
+          status,
+          pauseUntil,
+          retryAfter: cursor.retryAfter,
+        });
+      }
       save();
       continue;
     }
+    deps.signal.throwIfAborted();
+    const receivedAt = deps.now();
+    const freshAgesMs: number[] = [];
     // Commit source progress and work together. An agent checkpoint may save
     // the shared volume at any await, so there must be no unqueued seen IDs.
     const groups = new Map<string, string[]>();
@@ -166,6 +216,7 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
     for (const post of page.posts) {
       const key = post.source.postId;
       if (state.seen[key]) continue;
+      freshAgesMs.push(receivedAt - Date.parse(post.source.postedAt));
       state.seen[key] = start + MAX_SOURCE_AGE_MS;
       if (!isCandidate(post)) {
         filtered++;
@@ -176,15 +227,47 @@ export async function ingest({ state, save }: Store, deps: Dependencies) {
         inputs++;
       }
     }
-    cursor.pending = until;
-    cursor.anchors = page.anchors;
+    if (page.recovery) {
+      const gap = page.recovery;
+      if (gap.depth >= 12) {
+        // An endless chain of distinct cursors still has a hard budget.
+        gap.depth = 0;
+        gap.retryAfter = start + 360 * minute;
+        deps.log('recovery_deferred', {
+          authorId,
+          minutes,
+          reason: 'page_limit',
+          retryAfter: gap.retryAfter,
+        });
+      } else if (!gap.retryAfter) gap.retryAfter = start;
+      cursor.recovery = gap;
+    } else {
+      delete cursor.recovery;
+      cursor.pending = until;
+      cursor.anchors = page.anchors;
+    }
+    delete cursor.failures;
     delete cursor.retryAfter;
     // Profiles with only old posts start on a daily reactivation check.
     // New authored activity moves them to the regular four-hour cadence.
     if (dormant && page.posts.length > 0) cursor.reactivated = true;
+    if (resumeOnly) {
+      if (cursor.reactivated) cursor.nextPoll = Math.min(cursor.nextPoll!, now + 240 * minute);
+      save();
+      deps.log('recovery_polled', { authorId, minutes, gap: !!page.recovery, freshAgesMs });
+      continue;
+    }
     cursor.nextPoll = now + (cursor.reactivated ? 240 : minutes) * minute;
     save();
-    deps.log('source_polled', { authorId, minutes, tick: now, nextPoll: cursor.nextPoll });
+    deps.log('source_polled', {
+      authorId,
+      minutes,
+      tick: now,
+      nextPoll: cursor.nextPoll,
+      dueAt: scheduled,
+      gap: !!page.recovery,
+      freshAgesMs,
+    });
   }
   save();
   deps.log('scan', {

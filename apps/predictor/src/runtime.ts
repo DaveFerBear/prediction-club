@@ -3,7 +3,7 @@ import type { Config } from './config';
 import { marketTools } from './markets';
 import { type Dependencies } from './pipeline';
 import { createSubmitter } from './submit';
-import { createReader, readTimeline } from './teapaw';
+import { createJsonReader } from './teapaw-json';
 import { verifySource } from './verify-source';
 
 export function runtime(
@@ -12,7 +12,7 @@ export function runtime(
   log: AgentContext['log']
 ): Dependencies {
   const tools = marketTools(signal);
-  const read = createReader(signal, log);
+  const fetchPosts = createJsonReader(settings.teapawApiKey, signal, log);
   const submit = createSubmitter(settings.webOrigin, settings.serviceToken, signal);
   function context(saved: unknown, checkpoint: AgentContext['checkpoint']): AgentContext {
     return { ...tools, apiKey: settings.apiKey, saved, checkpoint, log, signal };
@@ -30,7 +30,7 @@ export function runtime(
     get pollOverrides() {
       return settings.pollOverrides;
     },
-    fetchPosts: (account, window) => readTimeline(account, window, read, log),
+    fetchPosts,
     discover: (posts, job, checkpoint) => discover(posts, context(job.saved, checkpoint)),
     validate: (proposals, posts, job, checkpoint) =>
       validate(proposals, posts, context(job.saved, checkpoint)),
