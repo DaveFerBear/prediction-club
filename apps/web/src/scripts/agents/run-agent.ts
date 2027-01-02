@@ -1,6 +1,17 @@
 import { activeRoundWhere } from '../../lib/round-status';
+import { scheduledBudget, scheduledSlugs } from '../../lib/agent-orders';
 import { z } from 'zod';
-import { isCtfMarket } from '../../controllers/GammaController';
+import {
+  GammaController,
+  isCtfMarket,
+  type MarketProtocol,
+  v2MarketAssets,
+} from '../../controllers/GammaController';
+import {
+  createAgentMarketWindow,
+  marketMatchesQuery,
+  type MarketCandidate,
+} from './agent-market-window';
 import {
   AGENT_OWNER_EMAIL,
   daysAgo,
@@ -8,6 +19,7 @@ import {
   getPositiveIntArg,
   getRequiredStringArg,
   isWalletAddress,
+  installAgentLogging,
   loadEnvForScripts,
   logJsonSummary,
   parseCliArgs,
@@ -18,21 +30,6 @@ import { SHARED_AGENT_SYSTEM_PROMPT } from './agent-system-prompt';
 import { getAgentById, listAgentIds, type AgentProvider } from './agent-config';
 
 const conditionIdPattern = /^0x[a-fA-F0-9]{64}$/;
-
-type MarketCandidate = {
-  conditionId: string;
-  marketId: string;
-  marketSlug: string;
-  marketTitle: string;
-  outcomes: string[];
-  outcomePrices: string[];
-  clobTokenIds: string[];
-  endDateIso: string | null;
-  endDateMs: number | null;
-  volume: number;
-  liquidity: number;
-  query: string;
-};
 
 type AgentRunResult = {
   iteration: number;
@@ -58,7 +55,7 @@ type RuntimeAiSdk = {
   providerFactories: Record<AgentProvider, RuntimeProviderFactory>;
 };
 
-type AgentExecutionConfig = {
+export type AgentExecutionConfig = {
   provider: AgentProvider;
   model: string;
   persona: string;
@@ -152,15 +149,6 @@ function computeHoursToResolution(valueMs: number | null): number | null {
   return deltaMs / (1000 * 60 * 60);
 }
 
-function isWithinResolutionWindow(candidate: MarketCandidate, maxHours: number | null): boolean {
-  if (!maxHours) return true;
-  if (!candidate.endDateMs) return false;
-  const hoursToResolution = computeHoursToResolution(candidate.endDateMs);
-  if (hoursToResolution === null) return false;
-  if (hoursToResolution <= 0) return false;
-  return hoursToResolution <= maxHours;
-}
-
 async function enrichCandidateEndDates(input: {
   candidates: MarketCandidate[];
   marketEndDateCache: Map<string, number | null>;
@@ -220,66 +208,6 @@ async function enrichCandidateEndDates(input: {
       endDateIso: toIsoString(fromCache),
     };
   });
-}
-
-async function fetchHorizonCandidatesForQuery(input: {
-  query: string;
-  maxMarkets: number;
-  endDateMin: string;
-  endDateMax: string;
-  GammaController: {
-    listMarkets: (input?: {
-      limit?: number;
-      offset?: number;
-      active?: boolean;
-      closed?: boolean;
-      order?: string;
-      slug?: string;
-      id?: string | number;
-      endDateMin?: string;
-      endDateMax?: string;
-    }) => Promise<unknown[]>;
-  };
-}): Promise<MarketCandidate[]> {
-  const pageSize = Math.max(100, Math.min(200, input.maxMarkets));
-  const maxPages = 12;
-  const deduped = new Map<string, MarketCandidate>();
-
-  for (let page = 0; page < maxPages; page += 1) {
-    const pageResults = await input.GammaController.listMarkets({
-      limit: pageSize,
-      offset: page * pageSize,
-      active: true,
-      closed: false,
-      endDateMin: input.endDateMin,
-      endDateMax: input.endDateMax,
-    });
-
-    if (!Array.isArray(pageResults) || pageResults.length === 0) {
-      break;
-    }
-
-    const candidates = extractMarketCandidatesFromMarketsResponse({
-      query: input.query,
-      response: pageResults,
-      maxMarkets: input.maxMarkets,
-    });
-
-    for (const candidate of candidates) {
-      if (!deduped.has(candidate.conditionId)) {
-        deduped.set(candidate.conditionId, candidate);
-      }
-      if (deduped.size >= input.maxMarkets) {
-        break;
-      }
-    }
-
-    if (deduped.size >= input.maxMarkets || pageResults.length < pageSize) {
-      break;
-    }
-  }
-
-  return Array.from(deduped.values()).slice(0, input.maxMarkets);
 }
 
 function parseStringArray(value: unknown): string[] {
@@ -342,7 +270,7 @@ async function importModuleDynamically(specifier: string): Promise<unknown> {
   return import(specifier);
 }
 
-async function loadAiSdkRuntime(): Promise<RuntimeAiSdk> {
+export async function loadAiSdkRuntime(): Promise<RuntimeAiSdk> {
   try {
     const [aiModuleRaw, openaiModuleRaw, anthropicModuleRaw, googleModuleRaw] = await Promise.all([
       importModuleDynamically('ai'),
@@ -386,7 +314,7 @@ function pickQuery(queryPool: string[], baseOffset: number, iteration: number, a
   return queryPool[index] ?? queryPool[0];
 }
 
-function hashString(value: string) {
+export function hashString(value: string) {
   let hash = 0;
   for (let i = 0; i < value.length; i += 1) {
     hash = (hash << 5) - hash + value.charCodeAt(i);
@@ -437,66 +365,9 @@ function normalizeOutcomeLabel(value: string) {
     .toLowerCase();
 }
 
-function buildMarketSearchText(market: Record<string, unknown>): string {
-  const pieces: string[] = [];
-  const add = (value: unknown) => {
-    const parsed = asString(value);
-    if (parsed) pieces.push(parsed.toLowerCase());
-  };
-
-  add(market.question);
-  add(market.title);
-  add(market.subtitle);
-  add(market.description);
-  add(market.slug);
-  add(market.category);
-  add(market.subcategory);
-  add(market.groupItemTitle);
-  add(market.group_item_title);
-
-  const tags = asArray(market.tags);
-  for (const tagValue of tags) {
-    const tag = asObject(tagValue);
-    if (!tag) continue;
-    add(tag.name);
-    add(tag.label);
-    add(tag.slug);
-  }
-
-  return pieces.join(' ');
-}
-
-function marketMatchesQuery(market: Record<string, unknown>, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  if (q === 'sports') {
-    const category = asString(market.category)?.toLowerCase();
-    const subcategory = asString(market.subcategory)?.toLowerCase();
-    const text = buildMarketSearchText(market);
-    return (
-      category === 'sports' ||
-      subcategory === 'sports' ||
-      text.includes('sports') ||
-      text.includes('nba') ||
-      text.includes('nfl') ||
-      text.includes('mlb') ||
-      text.includes('soccer') ||
-      text.includes('fight')
-    );
-  }
-
-  const text = buildMarketSearchText(market);
-  if (text.includes(q)) return true;
-
-  const tokens = q.split(/\s+/).filter((token) => token.length >= 3);
-  if (tokens.length === 0) return false;
-  return tokens.some((token) => text.includes(token));
-}
-
 function extractMarketCandidatesFromSearchResponse(input: {
   query: string;
   response: unknown;
-  maxMarkets: number;
 }): MarketCandidate[] {
   const responseObject = asObject(input.response);
   const events = asArray(responseObject?.events);
@@ -561,11 +432,13 @@ function extractMarketCandidatesFromSearchResponse(input: {
         marketTitle,
         outcomes,
         outcomePrices,
-        clobTokenIds,
+        protocol: 'v1',
+        assetIds: clobTokenIds,
         endDateIso: toIsoString(marketEndDateMs),
         endDateMs: marketEndDateMs,
         volume,
         liquidity,
+        feesEnabled: market.feesEnabled === true,
         query: input.query,
       });
     }
@@ -583,20 +456,21 @@ function extractMarketCandidatesFromSearchResponse(input: {
     return b.liquidity - a.liquidity;
   });
 
-  return sorted.slice(0, input.maxMarkets);
+  return sorted;
 }
 
 function extractMarketCandidatesFromMarketsResponse(input: {
   query: string;
   response: unknown[];
-  maxMarkets: number;
+  scheduledSlug?: string;
 }): MarketCandidate[] {
   const flattened: MarketCandidate[] = [];
 
   for (const marketValue of input.response) {
     const market = asObject(marketValue);
-    if (!isCtfMarket(market)) continue;
-    if (!marketMatchesQuery(market, input.query)) continue;
+    if (!market || !marketMatchesQuery(market, input.query, input.scheduledSlug)) continue;
+    const v2 = input.scheduledSlug ? v2MarketAssets(market) : null;
+    if (!v2 && !isCtfMarket(market)) continue;
 
     const conditionId =
       normalizeConditionId(
@@ -610,22 +484,25 @@ function extractMarketCandidatesFromMarketsResponse(input: {
     const marketSlug = asString(market.slug);
     if (!marketId || !marketSlug) continue;
 
-    const outcomes = parseStringArray(market.outcomes);
+    const outcomes = v2?.outcomes ?? parseStringArray(market.outcomes);
     const outcomePrices = parseStringArray(market.outcomePrices);
-    const clobTokenIds = parseStringArray(
-      market.clobTokenIds || market.clob_token_ids || market.tokenIds || market.token_ids
-    );
+    const assetIds =
+      v2?.assetIds ??
+      parseStringArray(
+        market.clobTokenIds || market.clob_token_ids || market.tokenIds || market.token_ids
+      );
     if (
       outcomes.length === 0 ||
-      clobTokenIds.length === 0 ||
-      outcomes.length !== clobTokenIds.length
+      (input.scheduledSlug && outcomes.length !== 2) ||
+      outcomes.length !== assetIds.length
     ) {
       continue;
     }
 
     const marketTitle = inferMarketTitle(market, 'Untitled market');
     const marketEndDateMs = parseCandidateEndDate({ market, eventEndDateMs: null });
-    const volume = asNumber(market.volume24h) || asNumber(market.volume) || 0;
+    const volume =
+      asNumber(market.volume24hr) || asNumber(market.volume24h) || asNumber(market.volume) || 0;
     const liquidity = asNumber(market.liquidity) || 0;
     const active = market.active !== false;
     const closed = market.closed === true;
@@ -638,11 +515,13 @@ function extractMarketCandidatesFromMarketsResponse(input: {
       marketTitle,
       outcomes,
       outcomePrices,
-      clobTokenIds,
+      protocol: v2 ? 'v2' : 'v1',
+      assetIds,
       endDateIso: toIsoString(marketEndDateMs),
       endDateMs: marketEndDateMs,
       volume,
       liquidity,
+      feesEnabled: market.feesEnabled === true,
       query: input.query,
     });
   }
@@ -659,10 +538,10 @@ function extractMarketCandidatesFromMarketsResponse(input: {
     return b.liquidity - a.liquidity;
   });
 
-  return sorted.slice(0, input.maxMarkets);
+  return sorted;
 }
 
-async function chooseMarketAndOutcomeWithLlm(input: {
+export async function chooseMarketAndOutcomeWithLlm(input: {
   config: AgentExecutionConfig;
   clubSlug: string;
   iteration: number;
@@ -682,14 +561,17 @@ async function chooseMarketAndOutcomeWithLlm(input: {
     model: input.config.model,
     providerFactories: input.aiSdk.providerFactories,
   });
-  const candidatePayload = input.candidates
-    .slice(0, 100)
-    .map((entry, idx) => formatCandidateForPrompt(entry, idx + 1));
+  const displayed = input.candidates.slice(0, 100);
+  const candidatePayload = displayed.map((entry, idx) => formatCandidateForPrompt(entry, idx + 1));
 
   const result = await input.aiSdk.generateObject({
     model,
     schema,
-    temperature: input.config.temperature,
+    ...(input.config.provider === 'openai' && ['gpt-5', 'gpt-5.1'].includes(input.config.model)
+      ? { providerOptions: { openai: { reasoningEffort: 'low' } } }
+      : { temperature: input.config.temperature }),
+    abortSignal: AbortSignal.timeout(90_000),
+    maxRetries: 0,
     system: `${SHARED_AGENT_SYSTEM_PROMPT}\n\nPersona:\n${input.config.persona}`,
     prompt: [
       `Club: ${input.clubSlug}`,
@@ -703,17 +585,23 @@ async function chooseMarketAndOutcomeWithLlm(input: {
 
   const pick = schema.parse(result.object);
   const candidate =
-    input.candidates.find(
+    displayed.find(
       (entry) => entry.conditionId.toLowerCase() === pick.conditionId.trim().toLowerCase()
     ) ??
-    input.candidates.find(
+    displayed.find(
       (entry) =>
         entry.marketId === pick.marketId.trim() &&
         entry.marketSlug.toLowerCase() === pick.marketSlug.trim().toLowerCase()
     ) ??
     null;
 
-  if (!candidate) {
+  if (
+    !candidate ||
+    (candidate.protocol === 'v2' &&
+      (candidate.conditionId !== pick.conditionId.trim().toLowerCase() ||
+        candidate.marketId !== pick.marketId.trim() ||
+        candidate.marketSlug !== pick.marketSlug.trim()))
+  ) {
     throw new Error('LLM selected a market outside the candidate set');
   }
 
@@ -723,7 +611,7 @@ async function chooseMarketAndOutcomeWithLlm(input: {
   }
 
   const targetOutcome = candidate.outcomes[outcomeIndex];
-  const targetTokenId = candidate.clobTokenIds[outcomeIndex];
+  const targetTokenId = candidate.assetIds[outcomeIndex];
   if (!targetTokenId) {
     throw new Error('Missing token id for selected outcome');
   }
@@ -738,9 +626,12 @@ async function chooseMarketAndOutcomeWithLlm(input: {
 
 function parseMode(modeArg: string) {
   const normalized = modeArg.trim().toLowerCase();
+  if (normalized === 'scan') return 'scan' as const;
   if (normalized === 'preview') return 'preview' as const;
   if (normalized === 'commit') return 'commit' as const;
-  throw new Error(`Invalid mode "${modeArg}". Expected --mode=preview or --mode=commit.`);
+  throw new Error(
+    `Invalid mode "${modeArg}". Expected --mode=scan, --mode=preview or --mode=commit.`
+  );
 }
 
 async function getOrCreateClubBySlug(input: {
@@ -795,16 +686,102 @@ async function getOrCreateClubBySlug(input: {
   return input.ClubController.getBySlug(input.agent.clubSlug);
 }
 
-async function main() {
-  loadEnvForScripts();
+export function candidateSearch(
+  config: AgentExecutionConfig,
+  commitAmount: string,
+  scheduled?: {
+    slug: string;
+    protocols: MarketProtocol[];
+    shortlist: (candidates: MarketCandidate[]) => Promise<MarketCandidate[]>;
+  }
+) {
+  const queryPool = config.queryPool;
+  const hours = config.maxHoursToResolution;
+  if (
+    scheduled &&
+    (!hours ||
+      !scheduledSlugs.some((slug) => slug === scheduled.slug) ||
+      commitAmount !== scheduledBudget ||
+      (scheduled.protocols.includes('v2') && process.env.AGENT_PROTOCOL_V2 !== 'true'))
+  )
+    throw new Error('Invalid scheduled market search');
+  const windows = hours
+    ? (scheduled?.protocols ?? ['v1' as const]).map((version) =>
+        createAgentMarketWindow(hours, commitAmount, version)
+      )
+    : null;
+  const marketEndDateCache = new Map<string, number | null>();
+
+  return async (baseQueryOffset: number, iteration: number, excluded: ReadonlySet<string>) => {
+    for (let attempt = 0; attempt < queryPool.length; attempt += 1) {
+      const query = pickQuery(queryPool, baseQueryOffset, iteration, attempt);
+      let candidates: MarketCandidate[];
+      if (windows) {
+        const results = await Promise.all(
+          windows.map((search) =>
+            search(
+              (response) =>
+                extractMarketCandidatesFromMarketsResponse({
+                  query,
+                  response,
+                  scheduledSlug: scheduled?.slug,
+                }),
+              excluded,
+              config.maxMarketsPerQuery
+            )
+          )
+        );
+        candidates = results.flat();
+        if (scheduled) {
+          const eligible = candidates
+            .filter((m) => m.endDateMs && m.endDateMs > Date.now() + 180_000 && m.liquidity > 0)
+            .sort((a, b) => b.volume - a.volume || b.liquidity - a.liquidity)
+            .slice(0, 20);
+          candidates = await scheduled.shortlist(eligible);
+        }
+      } else {
+        const response = await GammaController.publicSearch({
+          q: query,
+          page: 1,
+          limitPerType: config.maxMarketsPerQuery,
+          keepClosedMarkets: 0,
+        });
+        const available = extractMarketCandidatesFromSearchResponse({ query, response })
+          .filter(
+            (market) =>
+              !excluded.has(market.conditionId) &&
+              !(commitAmount === '1000000' && market.feesEnabled)
+          )
+          .slice(0, config.maxMarketsPerQuery);
+        candidates = await enrichCandidateEndDates({
+          candidates: available,
+          marketEndDateCache,
+          GammaController,
+        });
+      }
+
+      if (candidates.length > 0) {
+        return { query, candidates };
+      }
+    }
+
+    return { query: '', candidates: [] };
+  };
+}
+
+export async function main() {
+  installAgentLogging();
+  const modes = process.argv.slice(2).filter((arg) => /^--mode(?:=|$)/.test(arg));
+  if (modes.length !== 1) {
+    console.error(
+      '[run-agent] Specify exactly one mode: --mode=scan, --mode=preview or --mode=commit.'
+    );
+    process.exitCode = 1;
+    return;
+  }
   const args = parseCliArgs();
   const agentId = getRequiredStringArg(args, 'agent');
   const mode = parseMode(getRequiredStringArg(args, 'mode'));
-  if (mode === 'commit') {
-    const { newOrdersEnabled, ordersPausedMessage } = await import('../../lib/order-availability');
-    if (!newOrdersEnabled) throw new Error(ordersPausedMessage);
-  }
-
   if (args.club !== undefined) {
     throw new Error('Legacy flag --club is no longer supported. Use --agent=<id>.');
   }
@@ -815,11 +792,6 @@ async function main() {
   const providerArg = normalizeProvider(getOptionalStringArg(args, 'provider'));
   const modelArg = getOptionalStringArg(args, 'model');
   const personaArg = getOptionalStringArg(args, 'persona');
-
-  const [
-    { prisma },
-    { ClubController, ClubWalletController, PredictionRoundController, GammaController },
-  ] = await Promise.all([import('@prediction-club/db'), import('../../controllers')]);
 
   const agent = getAgentById(agentId);
   if (!agent) {
@@ -832,7 +804,6 @@ async function main() {
   const count = getPositiveIntArg(args, 'count', agent.strategy.defaultCount, { min: 1, max: 100 });
   const amountUsdc = getOptionalStringArg(args, 'amount-usdc') ?? agent.strategy.defaultAmountUsdc;
   const commitAmount = parseUsdcToBaseUnits(amountUsdc).toString();
-
   const config: AgentExecutionConfig = {
     provider: providerArg ?? agent.provider,
     model: modelArg ?? agent.model,
@@ -843,10 +814,34 @@ async function main() {
     temperature: agent.strategy.temperature,
   };
 
+  const findCandidates = candidateSearch(config, commitAmount);
+  // A public discovery check must never initialize Prisma, the LLM or a wallet.
+  if (mode === 'scan') {
+    const { query, candidates } = await findCandidates(0, 0, new Set());
+    console.log(
+      `[run-agent] Scan agent=${agent.id} budget=${amountUsdc} query=${query || '-'} candidates=${candidates.length}`
+    );
+    if (candidates.length === 0) process.exitCode = 1;
+    return;
+  }
+
+  loadEnvForScripts();
+  if (mode === 'commit') {
+    const { newOrdersEnabled, ordersPausedMessage } = await import('../../lib/order-availability');
+    if (!newOrdersEnabled) throw new Error(ordersPausedMessage);
+  }
+
+  const [{ prisma }, { ClubController, ClubWalletController, PredictionRoundController }] =
+    await Promise.all([import('@prediction-club/db'), import('../../controllers')]);
+
+  const { assertBuyAmount, assertBuyBudget } = await import('../../lib/order-fees');
+  assertBuyAmount(commitAmount);
+
   const owner = await resolveOwnerUser(prisma, AGENT_OWNER_EMAIL);
-  const club = mode === 'preview'
-    ? await ClubController.getBySlug(agent.clubSlug)
-    : await getOrCreateClubBySlug({ ClubController, agent, ownerUserId: owner.id });
+  const club =
+    mode === 'preview'
+      ? await ClubController.getBySlug(agent.clubSlug)
+      : await getOrCreateClubBySlug({ ClubController, agent, ownerUserId: owner.id });
   const isAdmin = club.members.some(
     (member: { userId: string; role: string; status: string }) =>
       member.userId === owner.id && member.role === 'ADMIN' && member.status === 'ACTIVE'
@@ -855,21 +850,7 @@ async function main() {
     throw new Error(`Owner ${AGENT_OWNER_EMAIL} is not an active admin for club ${agent.clubSlug}`);
   }
 
-  if (mode === 'commit') {
-    const wallet = await ClubWalletController.ensureClubWallet({
-      userId: owner.id,
-      clubId: club.id,
-    });
-    if (
-      wallet.provisioningStatus !== 'READY' ||
-      !wallet.polymarketSafeAddress ||
-      !isWalletAddress(wallet.polymarketSafeAddress)
-    ) {
-      throw new Error(
-        `Club wallet is not ready. status=${wallet.provisioningStatus} error=${wallet.provisioningError ?? 'none'}`
-      );
-    }
-  }
+  let provisioning: ReturnType<typeof ClubWalletController.ensureClubWallet> | undefined;
 
   assertProviderEnv(config.provider);
   const aiSdk = await loadAiSdkRuntime();
@@ -895,83 +876,25 @@ async function main() {
     }),
   ]);
 
-  const recentConditionIds = new Set(recentRounds.map((round) => round.conditionId.toLowerCase()));
-  const activeConditionIds = new Set(activeRounds.map((round) => round.conditionId.toLowerCase()));
-
+  const excluded = new Set(
+    [...recentRounds, ...activeRounds].map((round) => round.conditionId.toLowerCase())
+  );
   const queryPool = config.queryPool;
-  if (queryPool.length === 0) {
-    throw new Error('queryPool cannot be empty');
-  }
   const baseQueryOffset = (existingRoundCount + hashString(club.slug)) % queryPool.length;
-  const horizonStartIso = config.maxHoursToResolution ? new Date().toISOString() : null;
-  const horizonEndIso = config.maxHoursToResolution
-    ? new Date(Date.now() + config.maxHoursToResolution * 60 * 60 * 1000).toISOString()
-    : null;
-
   const results: AgentRunResult[] = [];
-  const marketEndDateCache = new Map<string, number | null>();
-
   for (let iteration = 0; iteration < count; iteration += 1) {
-    let selectedQuery = '';
-    let selectedCandidates: MarketCandidate[] = [];
-    let hadCandidatesBeforeHorizon = false;
-
-    for (let attempt = 0; attempt < queryPool.length; attempt += 1) {
-      const query = pickQuery(queryPool, baseQueryOffset, iteration, attempt);
-      const baseCandidates = config.maxHoursToResolution
-        ? await fetchHorizonCandidatesForQuery({
-            query,
-            maxMarkets: config.maxMarketsPerQuery,
-            endDateMin: horizonStartIso ?? new Date().toISOString(),
-            endDateMax:
-              horizonEndIso ??
-              new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-            GammaController,
-          })
-        : extractMarketCandidatesFromSearchResponse({
-            query,
-            response: await GammaController.publicSearch({
-              q: query,
-              page: 1,
-              limitPerType: config.maxMarketsPerQuery,
-              keepClosedMarkets: 0,
-            }),
-            maxMarkets: config.maxMarketsPerQuery,
-          });
-
-      const dedupedByRoundState = baseCandidates.filter((candidate) => {
-        const normalizedConditionId = candidate.conditionId.toLowerCase();
-        if (recentConditionIds.has(normalizedConditionId)) return false;
-        if (activeConditionIds.has(normalizedConditionId)) return false;
-        return true;
-      });
-
-      hadCandidatesBeforeHorizon = hadCandidatesBeforeHorizon || dedupedByRoundState.length > 0;
-      const withResolvedEndDates =
-        !config.maxHoursToResolution && dedupedByRoundState.length > 0
-          ? await enrichCandidateEndDates({
-              candidates: dedupedByRoundState,
-              marketEndDateCache,
-              GammaController,
-            })
-          : dedupedByRoundState;
-      const candidates = withResolvedEndDates.filter((candidate) =>
-        isWithinResolutionWindow(candidate, config.maxHoursToResolution)
-      );
-
-      if (candidates.length > 0) {
-        selectedQuery = query;
-        selectedCandidates = candidates;
-        break;
-      }
-    }
+    const { query: selectedQuery, candidates: selectedCandidates } = await findCandidates(
+      baseQueryOffset,
+      iteration,
+      excluded
+    );
 
     if (selectedCandidates.length === 0) {
       results.push({
         iteration,
         success: false,
-        skippedReason: hadCandidatesBeforeHorizon
-          ? 'NO_CANDIDATES_WITHIN_HORIZON'
+        skippedReason: config.maxHoursToResolution
+          ? 'NO_ELIGIBLE_MARKETS_IN_WINDOW'
           : 'NO_CANDIDATES',
       });
       continue;
@@ -986,6 +909,12 @@ async function main() {
         aiSdk,
       });
 
+      // Reject unfillable budgets before any provisioning, even during preview.
+      await assertBuyBudget({
+        conditionId: pick.candidate.conditionId,
+        targetTokenId: pick.targetTokenId,
+        commitAmount,
+      });
       if (mode === 'preview') {
         results.push({
           iteration,
@@ -998,9 +927,21 @@ async function main() {
           reasoning: pick.reasoning,
           success: true,
         });
-        recentConditionIds.add(pick.candidate.conditionId.toLowerCase());
-        activeConditionIds.add(pick.candidate.conditionId.toLowerCase());
+        excluded.add(pick.candidate.conditionId);
         continue;
+      }
+
+      provisioning ??= ClubWalletController.ensureClubWallet({
+        userId: owner.id,
+        clubId: club.id,
+      });
+      const wallet = await provisioning;
+      if (
+        wallet.provisioningStatus !== 'READY' ||
+        !wallet.polymarketSafeAddress ||
+        !isWalletAddress(wallet.polymarketSafeAddress)
+      ) {
+        throw new Error('Club wallet is not ready.');
       }
 
       const round = await PredictionRoundController.createPredictionRound({
@@ -1036,10 +977,18 @@ async function main() {
         reasoning: pick.reasoning,
         success: true,
       });
-      recentConditionIds.add(pick.candidate.conditionId.toLowerCase());
-      activeConditionIds.add(pick.candidate.conditionId.toLowerCase());
+      excluded.add(pick.candidate.conditionId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      // SDK errors can include signed requests or credentials. Record only
+      // a recognized application error code in both the log and JSON summary.
+      const message =
+        error instanceof Error &&
+        error.name === 'LedgerError' &&
+        'code' in error &&
+        typeof error.code === 'string' &&
+        /^[A-Z_]{1,64}$/.test(error.code)
+          ? error.code
+          : 'Agent request or order creation failed';
       results.push({
         iteration,
         query: selectedQuery,
@@ -1101,7 +1050,8 @@ async function main() {
   }
 }
 
-void main().catch((error) => {
-  console.error('[run-agent] Fatal error:', error);
-  process.exitCode = 1;
-});
+if (require.main === module)
+  void main().catch(() => {
+    console.error('[run-agent] Unable to run. Check the agent, wallet and provider configuration.');
+    process.exitCode = 1;
+  });

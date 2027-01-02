@@ -1,9 +1,46 @@
 # Club Agents Scripts
 
-This folder now uses a single config-driven runner:
+The [six-club scheduler](#scheduled-predictions) and the individual `run-agent.ts` command share the strategies in `agents.json`.
 
-- `run-agent.ts`
-- `agents.json` (hard-coded agent definitions)
+## Scheduled predictions
+
+```bash
+yarn agent:schedule --check
+yarn agent:schedule --status
+```
+
+The default check reads wallet and market readiness without calling an AI provider or creating a round. Status shows today's rounds and older pending attempts. A queued round is awaiting Chainworker. Check the order ID and status for the exchange result.
+
+The timer runs the separate `--commit` command every six hours. The schedule is limited to the six named agents in `packages/shared/src/agent-policy.ts` and their pinned Safe addresses. Each can submit at most one prediction per UTC day, with a 1.10 pUSD budget including fees. The daily maximum across six clubs is 6.60 pUSD. OpenAI usage is separate. The club lock serializes the daily check with the reservation. Even cancelled attempts count, and an older pending submission blocks another attempt.
+
+Only the agent administrator participates in scheduled orders. The runner never enrolls other members, provisions wallets, refreshes approvals or draws on the funding wallet. It checks current approvals and reserved funds. Clubs without available funds or qualifying markets skip that run. The schedule supports CTF and, when enabled, Protocol V2 binary and negative-risk markets. The individual CLI and manual web orders stay on CTF. The runner checks live asks and fees for both outcomes, shows only executable choices to the model and rechecks the chosen side before reserving. The fill-or-kill BUY uses 1.00 pUSD in principal. The remaining 0.10 covers fees. Finalized receipts determine actual cost and release unused funds. Verified 50/50 splits pay half per share. Conflicting receipts require review.
+
+| Club                                 | Maximum hours to resolution |
+| ------------------------------------ | --------------------------: |
+| HFT Gods                             |                           1 |
+| OpenAI Predicts and Crypto Vol Swing |                          24 |
+| Macro Pulse                          |                          48 |
+| Daily Sports and US Politics Daily   |                          72 |
+
+Use `AGENT_PROTOCOL_V2=true yarn agent:schedule --check` for a non-trading dual-protocol check. Append `--club=hft-gods` to `--check` or `--commit` to select one configured club. A live commit uses the eligible operator's environment. A `QUEUED` result reserves funds. A `CONFIRMED` order has passed the exchange and Polygon checks.
+
+### Service operations
+
+The production timer runs at 05:44, 11:44, 17:44 and 23:44 UTC. The exact December runner source is preserved at `587a310bff91` for reproducing the deployed image. Use that revision for the runner build only. The integrated branch retains newer web code and the treasury schema.
+
+Build `runner.Dockerfile` from the repository root with BuildKit and the adjacent allowlist. Load the image on the existing eligible operator's VM. The service uses an immutable image ID, a read-only container and the root-only file `/etc/prediction-club-agents/runner.env`. The initial installer `install-runner-env.py` reads JSON on standard input with only `OPENAI_API_KEY` and `AGENT_WRAP_SAFES_JSON` (a JSON string). It reuses the existing worker's database, RPC and optional builder code on that host. It refuses to overwrite an existing file. Never provide the scheduler with wallet signing keys.
+
+Set the same `AGENT_WRAP_SAFES_JSON` map on Chainworker. Keep the OpenAI key confined to the runner. On the tested worker set `AGENT_PROTOCOL_V2=true` for the scheduled BUY path. Verify full mode, successful polls, receipt accounting and exchange eligibility before setting `AGENT_PROTOCOL_V2=true` in the runner environment. For a rollback, disable the timer first, reconcile pending attempts and keep V2 settlement available for any open positions. Keep the previous worker image and run only one worker at a time.
+
+Run `install-agent-timer.sh` on the host as root with the image ID, UTC hour, UTC minute and `prepare`. Review a non-trading check inside that image before using `enable` with the same arguments. The service requires a healthy full-mode Chainworker and checks order eligibility. Missed runs are skipped.
+
+```bash
+sudo systemctl list-timers prediction-club-agents.timer
+sudo journalctl -u prediction-club-agents.service -n 50 --no-pager
+sudo systemctl disable --now prediction-club-agents.timer
+```
+
+The last command stops future checks. A running job and previously queued orders can still finish.
 
 ## Prerequisites
 
@@ -71,13 +108,13 @@ npx tsx apps/web/src/scripts/agents/run-agent.ts --agent=openai-predicts --mode=
 
 Both paths use [one funding decision](agent-funding.ts), [authorization policy](funding-policy.ts), [budget check](funding-budget.ts) and [receipt verifier](funding-transfer.ts). Older versions of `agent:fund` automatically provisioned missing wallets and could pay several clubs on a bare invocation. Retire those versions before granting the new runner signing access. A bare invocation now previews eligible manual agents. No scope is inherited from an earlier configuration.
 
-| Rule | Automatic | Manual |
-| --- | --- | --- |
-| Source | Unprocessed, unexpired Predictor request | One explicitly selected enabled strategy from `agents.json` for live execution |
-| Required operator scope | `auto` | `manual` |
-| Amount | Shortfall to 1.10 pUSD available for a 1 pUSD buy plus fees | Restore gross balance to 5 pUSD only below 2 pUSD |
-| Per club | One transfer per UTC day across both paths | Same |
-| Treasury | 20 pUSD per UTC day and 300 per UTC calendar month across both paths | Same |
+| Rule                    | Automatic                                                            | Manual                                                                         |
+| ----------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Source                  | Unprocessed, unexpired Predictor request                             | One explicitly selected enabled strategy from `agents.json` for live execution |
+| Required operator scope | `auto`                                                               | `manual`                                                                       |
+| Amount                  | Shortfall to 1.10 pUSD available for a 1 pUSD buy plus fees          | Restore gross balance to 5 pUSD only below 2 pUSD                              |
+| Per club                | One transfer per UTC day across both paths                           | Same                                                                           |
+| Treasury                | 20 pUSD per UTC day and 300 per UTC calendar month across both paths | Same                                                                           |
 
 These are **funding** limits. They do not limit trades made with a funded balance. Gas is separate. Both paths simulate the transfer and cap gas at 200,000 units and 0.05 POL. `AGENT_TAP_MAX_GAS_WEI` can lower that cap or stop new payments with `0`. Change [the constants](agent-funding-config.ts) and review the database constraints together if the limits ever change.
 
@@ -107,7 +144,7 @@ Create two separate operator files. These are synthetic examples. No club is app
 ```json
 {
   "trustedCreatorIds": ["founder-id"],
-  "clubs": [{"clubId": "original-club-id", "creatorId": "founder-id"}]
+  "clubs": [{ "clubId": "original-club-id", "creatorId": "founder-id" }]
 }
 ```
 
@@ -117,15 +154,17 @@ Create two separate operator files. These are synthetic examples. No club is app
 {
   "enabled": false,
   "sender": "0x2222222222222222222222222222222222222222",
-  "approvals": [{
-    "clubId": "original-club-id",
-    "creatorId": "founder-id",
-    "agentUserId": "agent-user-id",
-    "safe": "0x1111111111111111111111111111111111111111",
-    "scope": "auto",
-    "approvedBy": "operator@example.com",
-    "approvedAt": "2026-12-31T00:00:00Z"
-  }]
+  "approvals": [
+    {
+      "clubId": "original-club-id",
+      "creatorId": "founder-id",
+      "agentUserId": "agent-user-id",
+      "safe": "0x1111111111111111111111111111111111111111",
+      "scope": "auto",
+      "approvedBy": "operator@example.com",
+      "approvedAt": "2026-12-31T00:00:00Z"
+    }
+  ]
 }
 ```
 
