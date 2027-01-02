@@ -189,7 +189,7 @@ yarn agent:fund --auto --execute
 yarn agent:fund --agent=openai-predicts --execute
 ```
 
-For recurring checks, use the [service](treasury/prediction-treasury.service) and [timer](treasury/prediction-treasury.timer) as templates on the isolated treasury host. Adjust the checkout, Node path and environment file. The template runs a preview every five minutes. Test the service once without a key. Only after authorization, add `--execute` to its `ExecStart`, supply the key via the service's protected environment file, reload systemd and start the timer. No installer starts it automatically. Monitor journal output for failures and unexpected activity. Keep exactly one treasury installation.
+For recurring checks, follow the [container service runbook](treasury/README.md). Both templates default to a keyless preview. Only the funding service may use an encrypted systemd credential after explicit approval. Keep the signing key out of shared environment files and Docker arguments. Check the journal after each change and keep exactly one treasury installation.
 
 ### Audit and recovery
 

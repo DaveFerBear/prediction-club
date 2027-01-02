@@ -1,16 +1,13 @@
 [Unit]
-Description=Preview authorized Predictor treasury requests
+Description=Check authorized Predictor treasury requests
+Requires=docker.service
 Wants=network-online.target
-After=network-online.target
+After=docker.service network-online.target
 
 [Service]
 Type=oneshot
-User=prediction-treasury
-Group=prediction-treasury
-WorkingDirectory=/opt/prediction-club/apps/web
-Environment=NODE_ENV=production
-EnvironmentFile=/etc/prediction-treasury/runner.env
-ExecStart=/usr/bin/node --import tsx src/scripts/agents/fund-agent-wallets.ts --auto
+ExecStartPre=/etc/prediction-treasury/run-funding.sh --queue-health
+ExecStart=/etc/prediction-treasury/run-funding.sh
 TimeoutStartSec=15min
 UMask=0077
 NoNewPrivileges=true

@@ -1,14 +1,30 @@
 #!/bin/sh
-# Install in /etc/prediction-treasury, owned by root with mode 0700.
-# Use a rebuilt worker.Dockerfile image containing the reservation modules.
-# Pin the image digest and change --dry-run to --execute only for an approved launch.
 set -eu
-: "${PILOT_IMAGE:?Set the reviewed treasury image digest in the service}"
-exec /usr/bin/docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m \
-  --cap-drop=ALL --security-opt=no-new-privileges --memory=384m \
-  --user "$(id -u prediction-treasury):$(id -g prediction-treasury)" \
-  --env-file /etc/prediction-treasury/runner.env \
-  -v /etc/prediction-treasury/policy:/policy:ro \
-  -v /etc/prediction-treasury/trading:/trading:ro \
-  -e PREDICTOR_TRADING_POLICY_FILE=/trading/policy.json \
-  --entrypoint node "$PILOT_IMAGE" --import tsx src/scripts/agents/trade-predictor.ts --dry-run
+. /etc/prediction-treasury/container.sh
+
+case "$#:${1-}" in
+  0:|1:--dry-run) mode=--dry-run ;;
+  1:--execute) mode=--execute ;;
+  *) fail "Expected --dry-run or --execute" ;;
+esac
+
+# Only the original pilot image needs source mounts. Docker refuses
+# a missing bind source for any of these five fixed paths.
+set --
+case "${PILOT_SOURCE-image}" in
+  image) ;;
+  overlay)
+    for src in apps/chainworker/src/controllers/predictor-policy.ts \
+      apps/web/src/scripts/agents/predictor-trading.ts \
+      apps/web/src/scripts/agents/trade-predictor.ts \
+      apps/web/src/scripts/agents/agent-funding.ts \
+      apps/web/src/scripts/agents/funding-eligibility.ts; do
+      set -- "$@" --mount "type=bind,src=/opt/prediction-pilot-16-v1/$src,dst=/app/$src,readonly"
+    done
+    ;;
+  *) fail "PILOT_SOURCE must be image or overlay" ;;
+esac
+
+run_worker --mount type=bind,src=/etc/prediction-treasury/trading,dst=/trading,readonly \
+  -e PREDICTOR_TRADING_POLICY_FILE=/trading/policy.json "$@" \
+  "$PILOT_IMAGE" --import tsx src/scripts/agents/trade-predictor.ts "$mode"
