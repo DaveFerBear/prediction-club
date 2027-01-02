@@ -6,6 +6,7 @@
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
+    "pnl:audit": "node --import tsx src/scripts/reconcile-pnl.ts",
     "payouts:backfill": "tsx src/scripts/backfill-settled-payouts.ts",
     "payouts:repair": "tsx src/scripts/redeem-historical-payouts.ts",
     "env:generate": "node scripts/generate-env.js",
