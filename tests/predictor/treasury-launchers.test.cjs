@@ -211,3 +211,45 @@ test('queue health exposes only aggregate counts and always disconnects', async 
     ]);
   }
 });
+
+test('funding on the original image mounts only the reviewed per-club cutoff module', (t) => {
+  const { command, refused, write, dir } = fixture(t);
+  write('tap', 'fixture only\n');
+  const env = { PILOT_SOURCE: 'overlay', CREDENTIALS_DIRECTORY: dir };
+  const path = 'apps/web/src/scripts/agents/agent-funding.ts';
+  for (const mode of ['--execute', '--dry-run']) {
+    const args = command('funding', [mode], env);
+    assert.deepEqual(
+      args.filter((s) => s.includes('/opt/prediction')),
+      ['type=bind,src=/opt/prediction-pilot-16-v1/' + path + ',dst=/app/' + path + ',readonly']
+    );
+  }
+  refused('funding', ['--execute'], { ...env, PILOT_SOURCE: 'other' });
+});
+
+test('credential check requires exactly 22 automatic destinations and the approved sender', () => {
+  function check(count, manual = false, mismatched = false) {
+    const process = { argv: ['node', 'credential.cjs', 'check'], env: {}, exitCode: 0 };
+    const stub = {
+      'node:fs': { readFileSync: () => '0x' + '1'.repeat(64) },
+      'viem/accounts': { privateKeyToAccount: () => ({ address: 'sender' }) },
+      viem: { isAddressEqual: (a, b) => a === b },
+      './src/scripts/agents/funding-policy.ts': {
+        approvedClubIds: (scope) =>
+          scope === 'auto' ? Array.from({ length: count }, (_, i) => i) : manual ? ['other'] : [],
+        fundingApproval: (id) => ({ sender: mismatched && id === count - 1 ? 'wrong' : 'sender' }),
+      },
+    };
+    runInNewContext(src('credential.cjs'), {
+      process,
+      require: (name) => stub[name],
+      console: { log() {}, error() {} },
+    });
+    assert.deepEqual(process.env, {});
+    return process.exitCode;
+  }
+  assert.equal(check(22), 0);
+  for (const count of [0, 16, 21, 23]) assert.equal(check(count), 1);
+  assert.equal(check(22, true), 1);
+  assert.equal(check(22, false, true), 1);
+});

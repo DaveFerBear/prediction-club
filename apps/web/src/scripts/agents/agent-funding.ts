@@ -1,4 +1,5 @@
 import { Prisma, prisma } from '@prediction-club/db';
+import { predictionSchema } from '@prediction-club/shared/predictions';
 import {
   isAddress,
   isAddressEqual,
@@ -90,7 +91,7 @@ export async function lockDestination(tx: Prisma.TransactionClient, approval: Fu
   return { id: wallet.id, safe, owner, slug: wallet.club.slug };
 }
 
-export async function lockRequest(
+async function lockFundingRequest(
   tx: Prisma.TransactionClient,
   intent: FundingIntent,
   approval: FundingApproval
@@ -100,8 +101,25 @@ export async function lockRequest(
   const request = await tx.predictionFundingRequest.findUniqueOrThrow({
     where: { id: intent.predictionId, clubId: intent.clubId },
   });
-  if (request.createdAt.getTime() < Date.parse(approval.approvedAt))
-    throw new Error('Request predates approval');
+  // A new approval cannot fund queued history or a late delivery of an older post.
+  // Leave skipped requests unprocessed so they never become trade candidates.
+  const cutoff = Date.parse(approval.approvedAt);
+  if (
+    request.createdAt.getTime() < cutoff ||
+    Date.parse(predictionSchema.parse(request.payload).source.postedAt) < cutoff
+  )
+    return 'SKIPPED' as const;
+  return request;
+}
+
+// The reservation path requires an eligible request and must fail closed.
+export async function lockRequest(
+  tx: Prisma.TransactionClient,
+  intent: FundingIntent,
+  approval: FundingApproval
+) {
+  const request = await lockFundingRequest(tx, intent, approval);
+  if (request === 'SKIPPED') throw new Error('Request predates approval');
   return request;
 }
 
@@ -148,7 +166,8 @@ export async function fundAgentWallet(
       const { id, safe, owner } = wallet;
       if (intent.scope === 'manual' && wallet.slug !== intent.clubSlug)
         throw new Error('Club changed');
-      const request = await lockRequest(tx, intent, approval);
+      const request = await lockFundingRequest(tx, intent, approval);
+      if (request === 'SKIPPED') return { status: 'SKIPPED' as const, clubId };
       if (request?.processedAt) return { status: 'PROCESSED' as const, clubId };
       const outstanding = await tx.clubWallet.findFirst({
         where: { pendingFunding: { not: Prisma.DbNull } },

@@ -33,7 +33,7 @@ const pilot = z
           .strict()
       )
       .min(1)
-      .max(16),
+      .max(22),
   })
   .strict();
 

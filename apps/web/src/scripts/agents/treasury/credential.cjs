@@ -19,12 +19,12 @@ try {
   const account = privateKeyToAccount(tap);
   const ids = approvedClubIds('auto');
   if (
-    ids.length !== 16 ||
+    ids.length !== 22 ||
     approvedClubIds('manual').length ||
     ids.some((id) => !isAddressEqual(fundingApproval(id, 'auto').sender, account.address))
   )
     throw new Error();
-  console.log('[treasury] 16 approved automatic destinations, sender verified');
+  console.log('[treasury] ' + ids.length + ' approved automatic destinations, sender verified');
   if (mode === 'fund') {
     process.env.AGENT_TAP_PRIVATE_KEY = tap;
     process.argv = [process.execPath, 'fund-agent-wallets.ts', '--auto', '--execute'];

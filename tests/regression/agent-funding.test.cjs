@@ -506,6 +506,45 @@ async function autoFixture(t, nonce) {
   return { ...data, id, processRequest, enqueue, request, market };
 }
 
+test('new funding approval skips older posts and queued requests without signing or processing', async (t) => {
+  const { id, processRequest, request, state, reserve } = await tradingFixture(t, 65);
+  const { payload } = await request();
+  const posted = Date.parse(payload.source.postedAt);
+  const approveAt = (ms) =>
+    policy({ approvals: [{ ...approval, scope: 'auto', approvedAt: new Date(ms).toISOString() }] });
+  const update = (data) => db.predictionFundingRequest.update({ where: { id }, data });
+  const skipped = async () => {
+    const before = await request();
+    assert.equal(before.processedAt, null);
+    assert.equal((await processRequest({ mode: 'preview' })).status, 'SKIPPED');
+    assert.equal((await processRequest()).status, 'SKIPPED');
+    assert.deepEqual(await request(), before);
+    await assert.rejects(reserve(), /predates approval/);
+  };
+
+  // The web request arrived after approval, but the source is one millisecond too old.
+  approveAt(posted + 1);
+  await skipped();
+  await update({
+    payload: {
+      ...payload,
+      source: { ...payload.source, postedAt: new Date(posted + 1).toISOString() },
+    },
+  });
+  await assert.rejects(processRequest(), /Invalid funding prediction lifetime/);
+
+  // Check creation time independently, including a small source clock skew.
+  approveAt(posted);
+  await update({ payload, createdAt: new Date(posted - 1) });
+  await skipped();
+  await update({ createdAt: new Date(posted) });
+  assert.equal((await processRequest({ mode: 'preview' })).status, 'PREVIEW');
+  assert.deepEqual(state.transactions, []);
+  assert.equal(state.posts, 0);
+  assert.equal(await db.treasuryTransfer.count(), 0);
+  assert.equal((await request()).processedAt, null);
+});
+
 test('auto dry run, competing workers and delivery retries produce just the shortfall once', async (t) => {
   const { id, processRequest, request, enqueue, state, txHash } = await autoFixture(t, 62);
   const before = await db.predictionRound.count();
@@ -660,9 +699,9 @@ async function tradingFixture(t, nonce) {
   return { ...data, reserve, sufficient, tradingPolicy, pin, wallet };
 }
 
-test('Predictor trading policy caps the pilot at 16 distinct clubs and excludes existing strategies', async (t) => {
+test('Predictor trading policy caps the pilot at 22 distinct clubs and excludes existing strategies', async (t) => {
   const { tradingPolicy, pin } = await tradingFixture(t, 80);
-  const clubs = Array.from({ length: 16 }, (_, i) => ({
+  const clubs = Array.from({ length: 22 }, (_, i) => ({
     ...pin,
     clubId: 'c-' + i,
     walletId: 'w-' + i,
@@ -673,7 +712,7 @@ test('Predictor trading policy caps the pilot at 16 distinct clubs and excludes 
     owner: getAddress(addr(2000 + i)),
   }));
   tradingPolicy({ clubs });
-  assert.equal(predictorPolicy().clubs.length, 16);
+  assert.equal(predictorPolicy().clubs.length, 22);
   for (const badClubs of [
     [...clubs, pin],
     [{ ...pin, slug: 'openai-predicts' }],
