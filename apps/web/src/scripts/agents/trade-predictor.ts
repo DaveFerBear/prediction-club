@@ -4,7 +4,7 @@ import { isAddressEqual } from 'viem';
 import { createPolymarketPublicClient, POLYMARKET_CHAIN_ID } from '@/lib/polymarket';
 import { predictorPolicy } from '../../../../chainworker/src/controllers/predictor-policy';
 import { installAgentLogging } from './shared';
-import { fundingApproval } from './funding-policy';
+import { fundingDestinations } from './funding-policy';
 import { reservePrediction } from './predictor-trading';
 
 const log = (line: string) => process.stdout.write('[predictor:trade] ' + line + '\n');
@@ -23,9 +23,15 @@ async function main() {
     throw new Error('Invalid command or environment');
   const mode = args[0] === '--execute' ? 'execute' : 'preview';
   const policy = predictorPolicy();
+  const approvals = new Map(
+    fundingDestinations()
+      .approvals.filter((a) => a.scope === 'auto')
+      .map((a) => [a.clubId, a])
+  );
   const ids = policy.clubs.map((pin) => {
-    const approval = fundingApproval(pin.clubId, 'auto');
+    const approval = approvals.get(pin.clubId);
     if (
+      !approval ||
       pin.agentUserId !== approval.agentUserId ||
       pin.creatorId !== approval.creatorId ||
       !isAddressEqual(pin.safe, approval.safe)
@@ -50,7 +56,11 @@ async function main() {
   for (const request of requests) {
     try {
       const { source } = predictionSchema.parse(request.payload);
-      if (Date.parse(source.postedAt) < cutoff.getTime()) {
+      const approvedAt = approvals.get(request.clubId)?.approvedAt;
+      if (
+        !approvedAt ||
+        Date.parse(source.postedAt) < Math.max(cutoff.getTime(), Date.parse(approvedAt))
+      ) {
         counts.SKIPPED++;
         continue;
       }

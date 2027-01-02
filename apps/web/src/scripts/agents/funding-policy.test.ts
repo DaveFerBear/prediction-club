@@ -4,7 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { getAddress, zeroAddress } from 'viem';
-import { approvedClubIds, authorizeFunding, fundingApproval } from './funding-policy';
+import {
+  matchesPredictorAuthor,
+  predictorPolicy,
+  readFirstMatchPolicy,
+} from '../../../../chainworker/src/controllers/predictor-policy';
+import {
+  approvedClubIds,
+  authorizeFunding,
+  fundingApproval,
+  fundingDestinations,
+} from './funding-policy';
 
 const club = { clubId: 'original-id', creatorId: 'founder-id' };
 const other = { ...club, clubId: 'other-id' };
@@ -44,6 +54,8 @@ function fixture(t: TestContext) {
   return {
     originsFile: file('AGENT_FUNDING_ORIGINS_FILE', 'origins.json', origins),
     policyFile: file('AGENT_FUNDING_POLICY_FILE', 'policy.json', policy),
+    tradingFile: file('PREDICTOR_TRADING_POLICY_FILE', 'trading.json', trading),
+    extraPath: join(dir, 'first-match.json'),
   };
 }
 
@@ -179,4 +191,133 @@ test('missing, relative, malformed, group-writable and linked files cannot grant
   process.env.AGENT_FUNDING_POLICY_FILE = policyFile.path;
   delete process.env.AGENT_FUNDING_ORIGINS_FILE;
   assert.throws(() => authorizeFunding(request), invalid);
+});
+
+const address = (i: number) => getAddress('0x' + i.toString(16).padStart(40, '0'));
+const pin = (i: number) => ({
+  creatorId: club.creatorId,
+  agentUserId: approval.agentUserId,
+  clubId: 'club-' + i,
+  slug: 'slug-' + i,
+  authorId: String(i + 1),
+  handle: 'example' + i,
+  walletId: 'wallet-' + i,
+  owner: address(i * 2 + 1),
+  safe: address(i * 2 + 2),
+});
+const base = { ...pin(0), ...club, safe: approval.safe };
+const trading = { enabled: true, enabledAt: approval.approvedAt, clubs: [base] };
+const addition = { ...pin(1), ...other, extraAuthors: [{ authorId: '99', handle: 'Another' }] };
+const extra = {
+  enabledAt: '2025-03-01T00:00:00Z',
+  agentUserId: approval.agentUserId,
+  clubs: [addition],
+};
+
+test('first-match authorizations require both a pin and a reviewed origin and track revocation', (t) => {
+  const { policyFile, tradingFile, originsFile, extraPath } = fixture(t);
+  assert.equal(readFirstMatchPolicy(), null);
+  assert.throws(() => fundingApproval(other.clubId, 'auto'), denied);
+  writeFileSync(extraPath, JSON.stringify(extra), { mode: 0o600 });
+  const derived = fundingApproval(other.clubId, 'auto');
+  assert.deepEqual(derived, {
+    ...other,
+    agentUserId: approval.agentUserId,
+    safe: addition.safe,
+    sender,
+    approvedAt: extra.enabledAt,
+    approvedBy: 'first-match',
+    scope: 'auto',
+    firstMatch: addition,
+  });
+  assert.deepEqual(fundingApproval(club.clubId, 'auto'), request);
+  assert.throws(() => fundingApproval(other.clubId, 'manual'), denied);
+  assert.deepEqual(predictorPolicy().clubs, [base, { ...addition, enabledAt: extra.enabledAt }]);
+  assert.ok(matchesPredictorAuthor(addition, { authorId: '99', handle: 'another' }));
+  assert.ok(!matchesPredictorAuthor(addition, { authorId: '99', handle: addition.handle }));
+  originsFile.write({ ...origins, clubs: [club] });
+  assert.throws(() => authorizeFunding(derived), invalid);
+  originsFile.write(origins);
+  policyFile.write({ ...policy, enabled: false });
+  assert.throws(() => authorizeFunding(derived), { code: 'FUNDING_DISABLED' });
+  policyFile.write(policy);
+  tradingFile.write({ ...trading, enabled: false });
+  assert.throws(predictorPolicy);
+  // Funding has its own kill switch and does not read the base trading file.
+  assert.deepEqual(authorizeFunding(derived), derived);
+  tradingFile.write(trading);
+  rmSync(extraPath);
+  assert.throws(() => authorizeFunding(derived), denied);
+  assert.deepEqual(predictorPolicy().clubs, [base]);
+});
+
+test('first-match policies reject unsafe files, ambiguous pins and invalid author combinations', (t) => {
+  const { extraPath } = fixture(t);
+  const reject = () => {
+    assert.throws(predictorPolicy);
+    assert.throws(() => fundingDestinations(), invalid);
+  };
+  for (const changed of [
+    { enabledAt: '2099-01-01T00:00:00Z' },
+    { agentUserId: 'another' },
+    { agentUserId: 'another', clubs: [{ ...addition, agentUserId: 'another' }] },
+    { clubs: [addition, addition] },
+    ...[
+      { slug: 'openai-predicts' },
+      { clubId: base.clubId },
+      { safe: base.safe },
+      { owner: addition.safe },
+      { allowed: true },
+      { extraAuthors: [{ authorId: addition.authorId, handle: 'different' }] },
+      { extraAuthors: [{ authorId: '1234', handle: addition.handle.toUpperCase() }] },
+    ].map((patch) => ({ clubs: [{ ...addition, ...patch }] })),
+  ]) {
+    writeFileSync(extraPath, JSON.stringify({ ...extra, ...changed }), { mode: 0o600 });
+    reject();
+  }
+  for (const patch of [{ safe: sender }, { creatorId: 'unexpected' }, { clubId: 'unknown' }]) {
+    writeFileSync(extraPath, JSON.stringify({ ...extra, clubs: [{ ...addition, ...patch }] }));
+    assert.throws(() => fundingDestinations(), invalid);
+  }
+  for (const patch of [
+    { walletId: base.walletId },
+    { slug: base.slug },
+    { handle: base.handle.toUpperCase() },
+    { authorId: base.authorId },
+  ]) {
+    writeFileSync(extraPath, JSON.stringify({ ...extra, clubs: [{ ...addition, ...patch }] }));
+    assert.throws(predictorPolicy);
+  }
+  writeFileSync(extraPath, JSON.stringify(extra).replace('"clubs":', '"clubs":[],"clubs":'));
+  reject();
+  writeFileSync(extraPath, JSON.stringify(extra));
+  chmodSync(extraPath, 0o620);
+  reject();
+  rmSync(extraPath);
+  writeFileSync(extraPath + '.real', JSON.stringify(extra), { mode: 0o600 });
+  symlinkSync(extraPath + '.real', extraPath);
+  reject();
+});
+
+test('the first-match roster is capped at 964 additional clubs beyond the 22 base pins', (t) => {
+  const { policyFile, originsFile, tradingFile, extraPath } = fixture(t);
+  const pins = Array.from({ length: 987 }, (_, i) => pin(i));
+  const clubs = pins.slice(0, 22);
+  const approvals = clubs.map(({ clubId, safe }) => ({ ...approval, clubId, safe }));
+  originsFile.write({
+    ...origins,
+    clubs: pins.map(({ clubId, creatorId }) => ({ clubId, creatorId })),
+  });
+  policyFile.write({ ...policy, approvals });
+  tradingFile.write({ ...trading, clubs });
+  writeFileSync(extraPath, JSON.stringify({ ...extra, clubs: pins.slice(22, 986) }), {
+    mode: 0o600,
+  });
+  assert.equal(predictorPolicy().clubs.length, 986);
+  const destinations = fundingDestinations();
+  assert.equal(destinations.baseCount, 22);
+  assert.equal(destinations.approvals.length, 986);
+  writeFileSync(extraPath, JSON.stringify({ ...extra, clubs: pins.slice(22) }));
+  assert.throws(predictorPolicy);
+  assert.throws(() => fundingDestinations(), invalid);
 });

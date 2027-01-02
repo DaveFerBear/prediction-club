@@ -9,7 +9,7 @@ import {
   type PredictionSubmission,
 } from '@prediction-club/shared/predictions';
 import type { PendingRound, RoundMember } from '../types/chainworker-db';
-import { predictorPolicy } from './predictor-policy';
+import { matchesPredictorAuthor, predictorPolicy } from './predictor-policy';
 
 type Request = {
   payload: unknown;
@@ -60,8 +60,11 @@ export async function checkPredictorOrder(
   const prior = checked.get(round);
   checked.delete(round);
   const policy = predictorPolicy();
-  const enabled = Date.parse(policy.enabledAt);
   const club = policy.clubs.find((c) => c.clubId === round.clubId);
+  const enabled = Math.max(
+    Date.parse(policy.enabledAt),
+    Date.parse(club?.enabledAt ?? policy.enabledAt)
+  );
   const wallet = member.clubWallet;
   if (
     !club ||
@@ -86,8 +89,8 @@ export async function checkPredictorOrder(
     FROM "PredictionFundingRequest" q
     JOIN "Club" c ON c.id = q."clubId" AND c.slug = ${slug}
       AND c."createdByUserId" = ${club.creatorId} AND c."isPublic"
-    JOIN "XAccount" x ON x."clubId" = c.id AND x."authorId" = ${club.authorId}
-      AND lower(x.handle) = lower(${club.handle}) AND x.status IN ('ACTIVE', 'DORMANT')
+    JOIN "XAccount" x ON x."clubId" = c.id AND x."authorId" = q.payload #>> '{source,authorId}'
+      AND lower(x.handle) = lower(q.payload #>> '{source,handle}') AND x.status IN ('ACTIVE', 'DORMANT')
     JOIN "ClubWallet" w ON w."clubId" = c.id AND w.id = ${club.walletId}
       AND w."userId" = ${club.agentUserId} AND NOT w."isDisabled"
       AND w."provisioningStatus" = 'READY' AND w."pendingFunding" IS NULL
@@ -134,8 +137,7 @@ export async function checkPredictorOrder(
     data.clubSlug !== slug ||
     data.marketId !== round.marketId ||
     data.outcome !== round.targetOutcome ||
-    source.authorId !== club.authorId ||
-    source.handle.toLowerCase() !== club.handle.toLowerCase() ||
+    !matchesPredictorAuthor(club, source) ||
     posted !== Number(BigInt(source.postId) >> 22n) + 1288834974657 ||
     posted < enabled ||
     created < enabled ||

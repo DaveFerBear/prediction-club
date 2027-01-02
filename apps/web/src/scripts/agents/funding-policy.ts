@@ -2,6 +2,10 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs
 import { isAbsolute } from 'node:path';
 import { getAddress, isAddress, zeroAddress, type Address } from 'viem';
 import { z } from 'zod';
+import {
+  readFirstMatchPolicy,
+  type FirstMatchClub,
+} from '../../../../chainworker/src/controllers/predictor-policy';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const address = z
@@ -24,7 +28,10 @@ const policySchema = z
   .object({ enabled: z.boolean(), sender: address, approvals: z.array(approval) })
   .strict();
 
-export type FundingApproval = z.infer<typeof approval> & { sender: Address };
+export type FundingApproval = z.infer<typeof approval> & {
+  sender: Address;
+  firstMatch?: FirstMatchClub;
+};
 export type FundingScope = FundingApproval['scope'];
 
 export class FundingPolicyError extends Error {
@@ -61,7 +68,9 @@ function readFile<T>(path: string | undefined, schema: z.ZodType<T, z.ZodTypeDef
   }
 }
 
-function loadFundingPolicy() {
+// Read one snapshot for queue discovery or credential verification. Individual
+// transfers must still reload the current policy before signing.
+export function fundingDestinations() {
   try {
     const policy = readFile(process.env.AGENT_FUNDING_POLICY_FILE, policySchema);
     if (!policy.enabled) throw new FundingPolicyError('FUNDING_DISABLED');
@@ -73,14 +82,43 @@ function loadFundingPolicy() {
       if (!creators.has(creatorId) || clubs.has(clubId)) invalid();
       clubs.set(clubId, creatorId);
     }
+    const baseCount = policy.approvals.length;
+    const approvals: FundingApproval[] = policy.approvals.map((entry) => ({
+      ...entry,
+      sender: policy.sender,
+    }));
+    const extra = readFirstMatchPolicy();
+    if (extra) {
+      if (
+        !baseCount ||
+        baseCount > 22 ||
+        approvals.some((a) => a.scope !== 'auto' || a.agentUserId !== extra.agentUserId)
+      )
+        invalid();
+      for (const pin of extra.clubs) {
+        approvals.push({
+          clubId: pin.clubId,
+          creatorId: pin.creatorId,
+          agentUserId: pin.agentUserId,
+          safe: pin.safe,
+          scope: 'auto',
+          approvedBy: 'first-match',
+          approvedAt: extra.enabledAt,
+          firstMatch: pin,
+          sender: policy.sender,
+        });
+      }
+      if (approvals.length > 986) invalid();
+    }
+    // The origin manifest and the fixed sender apply equally to both sources.
     const approved = new Set<string>();
     const wallets = new Set([policy.sender]);
-    for (const { clubId, creatorId, safe } of policy.approvals) {
+    for (const { clubId, creatorId, safe } of approvals) {
       if (approved.has(clubId) || wallets.has(safe) || clubs.get(clubId) !== creatorId) invalid();
       approved.add(clubId);
       wallets.add(safe);
     }
-    return policy;
+    return { sender: policy.sender, baseCount, approvals };
   } catch (error) {
     // File paths, JSON parse excerpts and untrusted fields do not belong in worker logs.
     if (error instanceof FundingPolicyError) throw error;
@@ -90,16 +128,16 @@ function loadFundingPolicy() {
 
 // Queue discovery only. Reauthorize each individual transfer at signing time.
 export function approvedClubIds(scope: FundingScope): string[] {
-  return loadFundingPolicy()
+  return fundingDestinations()
     .approvals.filter((entry) => entry.scope === scope)
     .map((entry) => entry.clubId);
 }
 
 export function fundingApproval(clubId: string, scope: FundingScope): FundingApproval {
-  const policy = loadFundingPolicy();
+  const policy = fundingDestinations();
   const entry = policy.approvals.find((a) => a.clubId === clubId && a.scope === scope);
   if (!entry) throw new FundingPolicyError('FUNDING_NOT_APPROVED');
-  return { ...entry, sender: policy.sender };
+  return entry;
 }
 
 // Use the current DB and signer identities. Reload both files even after a successful preview.

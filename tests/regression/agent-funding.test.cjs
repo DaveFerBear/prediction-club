@@ -20,7 +20,7 @@ const { reservePrediction } = require('@/scripts/agents/predictor-trading');
 const { orderScope } = require('../../apps/chainworker/src/controllers/scheduled-order');
 const { predictorPolicy } = require('../../apps/chainworker/src/controllers/predictor-policy');
 const { Prisma } = require('@prediction-club/db');
-const { writeFileSync } = require('node:fs');
+const { rmSync, writeFileSync } = require('node:fs');
 const { getAddress, maxUint256 } = require('viem');
 const owner = addr(10);
 const safe = deriveSafe(owner, getContractConfig(137).SafeContracts.SafeFactory).toLowerCase();
@@ -963,5 +963,103 @@ test('Chainworker refuses a revoked Predictor pin or stripped marker at release 
     data: { metadata: Prisma.DbNull },
   });
   await assert.rejects(claim());
+  await assert.rejects(scope());
+});
+
+test('first-match Predictor funding, reservation and Chainworker require a current secondary author and pinned wallet', async (t) => {
+  const { id, reserve, wallet, pin, tradingPolicy, processRequest, request, state } =
+    await tradingFixture(t, 89);
+  const pilot = {
+    ...pin,
+    clubId: 'pilot',
+    slug: 'pilot',
+    walletId: 'pilot-wallet',
+    safe: addr(501),
+    owner: addr(502),
+    authorId: '44',
+    handle: 'pilot',
+  };
+  tradingPolicy({ clubs: [pilot] });
+  policy({ approvals: [{ ...approval, clubId: pilot.clubId, safe: pilot.safe, scope: 'auto' }] });
+  writeFileSync(
+    process.env.AGENT_FUNDING_ORIGINS_FILE,
+    JSON.stringify({
+      trustedCreatorIds: ['admin'],
+      clubs: [clubId, pilot.clubId].map((id) => ({ clubId: id, creatorId: 'admin' })),
+    })
+  );
+  const file = process.env.PGHOST + '/first-match.json';
+  t.after(() => rmSync(file, { force: true }));
+  const enabledAt = new Date(Date.now() - 80_000).toISOString();
+  const afterPost = new Date(Date.now() - 10_000).toISOString();
+  const group = {
+    ...pin,
+    authorId: '43',
+    handle: 'other',
+    extraAuthors: [{ authorId: pin.authorId, handle: pin.handle }],
+  };
+  const publish = (patch = {}, since = enabledAt) =>
+    writeFileSync(
+      file,
+      JSON.stringify({
+        enabledAt: since,
+        agentUserId: pin.agentUserId,
+        clubs: [{ ...group, ...patch }],
+      }),
+      { mode: 0o600 }
+    );
+
+  await assert.rejects(processRequest(), { code: 'FUNDING_NOT_APPROVED' });
+  publish({}, afterPost);
+  assert.equal((await processRequest()).status, 'SKIPPED');
+  assert.equal((await request()).processedAt, null);
+  publish({ walletId: 'wrong-wallet' });
+  await assert.rejects(processRequest(), /Invalid funding destination/);
+  publish({ extraAuthors: [] });
+  await assert.rejects(processRequest(), /Unapproved first-match author/);
+  publish();
+  state.duringQuote = () => publish({ extraAuthors: [] });
+  await assert.rejects(processRequest(), /Funding approval changed/);
+  assert.equal(state.transactions.length, 0);
+  delete state.duringQuote;
+
+  publish();
+  assert.equal((await processRequest()).status, 'FUNDED');
+  const transfer = await db.treasuryTransfer.findUniqueOrThrow({ where: { predictionId: id } });
+  assert.equal(transfer.approvedBy, 'first-match');
+  assert.equal(transfer.approvedAt.toISOString(), enabledAt);
+  assert.equal(transfer.amount, 600_000n);
+  publish({}, afterPost);
+  await assert.rejects(reserve());
+  publish({ extraAuthors: [] });
+  await assert.rejects(reserve());
+  publish();
+  assert.equal((await reserve()).status, 'RESERVED');
+  assert.equal((await reserve()).status, 'SKIPPED');
+  assert.equal(state.posts, 1);
+  const round = await db.predictionRound.findUniqueOrThrow({ where: { id } });
+  const member = {
+    ...(await db.predictionRoundMember.findFirstOrThrow({
+      where: { predictionRoundId: id },
+      include: { user: true },
+    })),
+    clubWallet: wallet,
+  };
+  const scope = () => orderScope(db, round, member);
+  const claim = () => db.$transaction((tx) => orderScope(tx, round, member));
+  assert.deepEqual(await scope(), { scheduled: true, expectedProtocol: 'v1' });
+  assert.deepEqual(await claim(), { scheduled: true, expectedProtocol: 'v1' });
+  await scope();
+  publish({}, afterPost);
+  await assert.rejects(claim());
+  await assert.rejects(scope());
+  publish({ extraAuthors: [] });
+  await assert.rejects(scope());
+  publish();
+  // An unrelated active group member must not stand in for a now-disabled source.
+  await db.xAccount.create({
+    data: { clubId, authorId: group.authorId, handle: group.handle, status: 'ACTIVE' },
+  });
+  await db.xAccount.update({ where: { authorId: pin.authorId }, data: { status: 'DISABLED' } });
   await assert.rejects(scope());
 });

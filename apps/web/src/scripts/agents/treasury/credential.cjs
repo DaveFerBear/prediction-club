@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const { privateKeyToAccount } = require('viem/accounts');
 const { isAddressEqual } = require('viem');
-const { approvedClubIds, fundingApproval } = require('./src/scripts/agents/funding-policy.ts');
+const { fundingDestinations } = require('./src/scripts/agents/funding-policy.ts');
 try {
   const mode = process.argv[2];
   if (
@@ -17,14 +17,19 @@ try {
   const tap = fs.readFileSync(0, 'utf8').trim();
   if (!/^0x[0-9a-fA-F]{64}$/.test(tap)) throw new Error();
   const account = privateKeyToAccount(tap);
-  const ids = approvedClubIds('auto');
+  const { baseCount, approvals } = fundingDestinations();
   if (
-    ids.length !== 22 ||
-    approvedClubIds('manual').length ||
-    ids.some((id) => !isAddressEqual(fundingApproval(id, 'auto').sender, account.address))
+    baseCount !== 22 ||
+    approvals.length < baseCount ||
+    approvals.length > 986 ||
+    approvals.some(
+      (entry) => entry.scope !== 'auto' || !isAddressEqual(entry.sender, account.address)
+    )
   )
     throw new Error();
-  console.log('[treasury] ' + ids.length + ' approved automatic destinations, sender verified');
+  console.log(
+    '[treasury] ' + approvals.length + ' approved automatic destinations, sender verified'
+  );
   if (mode === 'fund') {
     process.env.AGENT_TAP_PRIVATE_KEY = tap;
     process.argv = [process.execPath, 'fund-agent-wallets.ts', '--auto', '--execute'];

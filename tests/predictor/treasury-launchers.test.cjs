@@ -227,17 +227,42 @@ test('funding on the original image mounts only the reviewed per-club cutoff mod
   refused('funding', ['--execute'], { ...env, PILOT_SOURCE: 'other' });
 });
 
-test('credential check requires exactly 22 automatic destinations and the approved sender', () => {
-  function check(count, manual = false, mismatched = false) {
+test('funding reads the first-match pins only on explicit opt-in and never mounts them writable', (t) => {
+  const { command, refused, write, dir } = fixture(t);
+  write('tap', 'fixture only\n');
+  for (const mode of ['--queue-health', '--dry-run', '--execute']) {
+    const env = { CREDENTIALS_DIRECTORY: dir };
+    assert.doesNotMatch(
+      command('funding', [mode], env).join(' '),
+      /\/trading|PREDICTOR_TRADING_POLICY_FILE/
+    );
+    refused('funding', [mode], { ...env, PILOT_FIRST_MATCH: 'invalid' });
+    refused('funding', [mode], { ...env, PILOT_FIRST_MATCH: 'true', PILOT_SOURCE: 'overlay' });
+    const args = command('funding', [mode], { ...env, PILOT_FIRST_MATCH: 'true' });
+    assert.deepEqual(
+      args.filter((s) => s.includes('dst=/trading')),
+      ['type=bind,src=' + dir + '/trading,dst=/trading,readonly']
+    );
+    assert.ok(args.includes('PREDICTOR_TRADING_POLICY_FILE=/trading/policy.json'));
+    assert.equal(args.includes('stdin-received'), mode === '--execute');
+  }
+});
+
+test('credential check requires exactly 22 base destinations and verifies all additional senders and scopes', () => {
+  function check(count, extra = 0, manual = false, mismatched = false) {
     const process = { argv: ['node', 'credential.cjs', 'check'], env: {}, exitCode: 0 };
     const stub = {
       'node:fs': { readFileSync: () => '0x' + '1'.repeat(64) },
       'viem/accounts': { privateKeyToAccount: () => ({ address: 'sender' }) },
       viem: { isAddressEqual: (a, b) => a === b },
       './src/scripts/agents/funding-policy.ts': {
-        approvedClubIds: (scope) =>
-          scope === 'auto' ? Array.from({ length: count }, (_, i) => i) : manual ? ['other'] : [],
-        fundingApproval: (id) => ({ sender: mismatched && id === count - 1 ? 'wrong' : 'sender' }),
+        fundingDestinations: () => ({
+          baseCount: count,
+          approvals: Array.from({ length: count + extra }, (_, i) => ({
+            scope: manual && i === count + extra - 1 ? 'manual' : 'auto',
+            sender: mismatched && i === count + extra - 1 ? 'wrong' : 'sender',
+          })),
+        }),
       },
     };
     runInNewContext(src('credential.cjs'), {
@@ -250,6 +275,11 @@ test('credential check requires exactly 22 automatic destinations and the approv
   }
   assert.equal(check(22), 0);
   for (const count of [0, 16, 21, 23]) assert.equal(check(count), 1);
-  assert.equal(check(22, true), 1);
-  assert.equal(check(22, false, true), 1);
+  assert.equal(check(21, 1), 1);
+  assert.equal(check(22, 964), 0);
+  assert.equal(check(22, 965), 1);
+  for (const extra of [0, 1]) {
+    assert.equal(check(22, extra, true), 1);
+    assert.equal(check(22, extra, false, true), 1);
+  }
 });

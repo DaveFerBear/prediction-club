@@ -3,7 +3,10 @@ import { scheduledBudget, utcDayStart } from '@prediction-club/shared';
 import { predictionSchema } from '@prediction-club/shared/predictions';
 import { isAddressEqual } from 'viem';
 import { assertWorkerCanBuy } from '../../../../chainworker/src/controllers/order-eligibility';
-import { predictorPolicy } from '../../../../chainworker/src/controllers/predictor-policy';
+import {
+  matchesPredictorAuthor,
+  predictorPolicy,
+} from '../../../../chainworker/src/controllers/predictor-policy';
 import { checkCurrent, checkOwner, lockDestination, lockRequest } from './agent-funding';
 import { treasuryLimits } from './agent-funding-config';
 import { fundingShortfall } from './funding-budget';
@@ -88,10 +91,13 @@ export async function reservePrediction(client: Client, id: string, mode: 'previ
       if (await tx.predictionRound.findUnique({ where: { id }, select: { id: true } }))
         return skipped;
       const { source } = predictionSchema.parse(request.payload);
-      const cutoff = Math.max(Date.parse(policy.enabledAt), Date.parse(approval.approvedAt));
+      const cutoff = Math.max(
+        Date.parse(policy.enabledAt),
+        Date.parse(pin.enabledAt ?? policy.enabledAt),
+        Date.parse(approval.approvedAt)
+      );
       if (
-        source.authorId !== pin.authorId ||
-        source.handle.toLowerCase() !== pin.handle.toLowerCase() ||
+        !matchesPredictorAuthor(pin, source) ||
         Date.parse(source.postedAt) < cutoff ||
         request.createdAt.getTime() < cutoff ||
         wallet.slug !== pin.slug ||

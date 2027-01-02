@@ -2,6 +2,19 @@
 set -eu
 . /etc/prediction-treasury/container.sh
 
+run_with_policy() {
+  case "${PILOT_FIRST_MATCH-false}" in
+    false) ;;
+    true)
+      [ "${PILOT_SOURCE-image}" = image ] || fail "First-match requires the integrated image"
+      set -- --mount type=bind,src=/etc/prediction-treasury/trading,dst=/trading,readonly \
+        -e PREDICTOR_TRADING_POLICY_FILE=/trading/policy.json "$@"
+      ;;
+    *) fail "Invalid first-match setting" ;;
+  esac
+  run_worker "$@"
+}
+
 # The original image predates the per-club source cutoff. Use the same
 # reviewed funding module as the reservation process on that host.
 run_funding() {
@@ -13,12 +26,12 @@ run_funding() {
       ;;
     *) fail "PILOT_SOURCE must be image or overlay" ;;
   esac
-  run_worker "$@"
+  run_with_policy "$@"
 }
 
 case "$#:${1-}" in
   1:--queue-health)
-    run_worker --name prediction-treasury-health \
+    run_with_policy --name prediction-treasury-health \
       --mount type=bind,src=/etc/prediction-treasury/queue-health.cjs,dst=/app/apps/web/queue-health.cjs,readonly \
       "$PILOT_IMAGE" --import tsx queue-health.cjs
     ;;

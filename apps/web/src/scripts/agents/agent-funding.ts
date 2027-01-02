@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { matchesPredictorAuthor } from '../../../../chainworker/src/controllers/predictor-policy';
 import { Prisma, prisma } from '@prediction-club/db';
 import { predictionSchema } from '@prediction-club/shared/predictions';
 import {
@@ -75,7 +77,7 @@ export async function lockDestination(tx: Prisma.TransactionClient, approval: Fu
       clubId: true,
       turnkeyWalletAddress: true,
       polymarketSafeAddress: true,
-      club: { select: { createdByUserId: true, slug: true } },
+      club: { select: { createdByUserId: true, slug: true, isPublic: true } },
     },
   });
   const { polymarketSafeAddress: safe, turnkeyWalletAddress: owner } = wallet;
@@ -85,7 +87,12 @@ export async function lockDestination(tx: Prisma.TransactionClient, approval: Fu
     !isAddress(owner) ||
     !checkSafe(owner, safe) ||
     !isAddressEqual(safe, approval.safe) ||
-    wallet.club.createdByUserId !== approval.creatorId
+    wallet.club.createdByUserId !== approval.creatorId ||
+    (approval.firstMatch &&
+      (wallet.id !== approval.firstMatch.walletId ||
+        !wallet.club.isPublic ||
+        wallet.club.slug !== approval.firstMatch.slug ||
+        !isAddressEqual(owner, approval.firstMatch.owner)))
   )
     throw new Error('Invalid funding destination');
   return { id: wallet.id, safe, owner, slug: wallet.club.slug };
@@ -104,11 +111,14 @@ async function lockFundingRequest(
   // A new approval cannot fund queued history or a late delivery of an older post.
   // Leave skipped requests unprocessed so they never become trade candidates.
   const cutoff = Date.parse(approval.approvedAt);
+  if (request.createdAt.getTime() < cutoff) return 'SKIPPED' as const;
+  const { clubSlug, source } = predictionSchema.parse(request.payload);
+  if (Date.parse(source.postedAt) < cutoff) return 'SKIPPED' as const;
   if (
-    request.createdAt.getTime() < cutoff ||
-    Date.parse(predictionSchema.parse(request.payload).source.postedAt) < cutoff
+    approval.firstMatch &&
+    (clubSlug !== approval.firstMatch.slug || !matchesPredictorAuthor(approval.firstMatch, source))
   )
-    return 'SKIPPED' as const;
+    throw new Error('Unapproved first-match author or club');
   return request;
 }
 
@@ -128,6 +138,7 @@ export function checkCurrent(approval: FundingApproval, expiresAt?: Date) {
   if (
     current.approvedAt !== approval.approvedAt ||
     current.approvedBy !== approval.approvedBy ||
+    !isDeepStrictEqual(current.firstMatch, approval.firstMatch) ||
     tapGasLimitWei() === 0n
   )
     throw new Error('Funding approval changed or paused');
