@@ -1,194 +1,155 @@
-import type { LedgerEntryType } from '@prisma/client';
-
 export const PICK_WINDOW_DAYS = 30;
+export const pickReturnLabel = `Return on picks opened in the last ${PICK_WINDOW_DAYS} days`;
 
-export type LedgerEntryLike = {
-  type: LedgerEntryType | string;
-  amount: string;
-  createdAt: string;
+type RoundTime = { createdAt: string | Date };
+
+type Position = {
+  commitAmount: string;
+  orderId: string | null;
+  orderStatus: string | null;
+  filledShares?: string | null;
+  orderSizeMatched: string | null;
+  orderPrice: string | null;
+};
+
+type Outcome = {
+  status: string;
+  outcome: string | null;
+  targetOutcome: string;
+  _count: { ledgerEntries: number };
 };
 
 export type RoundMemberLike = {
   commitAmount: string;
   payoutAmount: string;
-  pnlAmount: string;
-  predictionRound: {
-    createdAt: string | Date;
-    clubId: string;
-    status: string;
-  };
+  predictionRound: RoundTime;
+};
+
+export type OpenRoundMemberLike = Position & {
+  predictionRound: RoundTime & Outcome & { targetTokenId: string };
 };
 
 export type ClubPerformance = {
   days: number;
-  navStart: string;
-  navEnd: string;
-  netFlows: string;
-  simpleReturn: number; // decimal, e.g., 0.12 = 12%
+  simpleReturn: number | null; // decimal, e.g., 0.12 = 12%
   hasWindowActivity: boolean;
+  unpricedPositions: number;
   realizedPnl: string;
-  unrealizedPnl: string;
+  unrealizedPnl: string | null;
 };
 
-export type OpenRoundMemberLike = {
-  commitAmount: string;
-  orderPrice: string | null;
-  predictionRound: {
-    createdAt: string | Date;
-    clubId: string;
-    status: string;
-    targetTokenId: string;
-    outcome: string | null;
-    targetOutcome: string;
-  };
-};
+const SCALE = 1_000_000n;
 
-type ExposureState = {
-  wallet: bigint;
-  market: bigint;
-};
-
-function applyLedger(entry: LedgerEntryLike, state: ExposureState) {
-  const amt = BigInt(entry.amount);
-  switch (entry.type) {
-    case 'DEPOSIT':
-    case 'ADJUSTMENT':
-      state.wallet += amt;
-      break;
-    case 'WITHDRAW':
-      state.wallet += amt; // expected negative if withdrawing
-      break;
-    case 'COMMIT': {
-      const delta = amt < 0n ? -amt : amt;
-      state.wallet -= delta;
-      state.market += delta;
-      break;
-    }
-    case 'PAYOUT': {
-      const delta = amt < 0n ? -amt : amt;
-      state.market = state.market > delta ? state.market - delta : 0n;
-      state.wallet += delta;
-      break;
-    }
-    default:
-      state.wallet += amt;
-  }
+function decimalMicros(raw: string | null | undefined) {
+  if (typeof raw !== 'string') return null;
+  const match = /^(\d{1,72})(?:\.(\d{1,6})0*)?$/.exec(raw.trim().replace(/^\./, '0.'));
+  if (!match) return null;
+  return BigInt(match[1]) * SCALE + BigInt((match[2] ?? '').padEnd(6, '0'));
 }
 
-export function computeClubPerformance(
-  entries: LedgerEntryLike[],
-  days = 30,
-  now = new Date()
-): ClubPerformance {
-  if (!entries || entries.length === 0) {
-    return {
-      days,
-      navStart: '0',
-      navEnd: '0',
-      netFlows: '0',
-      simpleReturn: 0,
-      hasWindowActivity: false,
-      realizedPnl: '0',
-      unrealizedPnl: '0',
-    };
-  }
+function priceMicros(raw: string | null | undefined) {
+  const price = decimalMicros(raw);
+  return price != null && price <= SCALE ? price : null;
+}
 
-  const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-  const sorted = [...entries].sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+// Only older workers omit filledShares. A null receipt means verification is pending.
+export function hasFilledOrder(member: Position) {
+  if (member.filledShares !== undefined)
+    return member.filledShares != null && /^[1-9]\d*$/.test(member.filledShares);
+  return member.orderId != null && member.orderStatus?.toLowerCase() === 'matched';
+}
+
+function requiresVerifiedFill(round: Outcome, member: Position) {
+  return (
+    member.filledShares !== undefined && member.orderId != null && round._count.ledgerEntries > 0
   );
+}
 
-  const state: ExposureState = { wallet: 0n, market: 0n };
-  let navStartCaptured = false;
-  let navStart = 0n;
-  let netFlows = 0n;
-  let windowActivity = 0;
-  let windowCommitAbs = 0n;
-  let windowPayouts = 0n;
+// Confirmed shares are already in base units. Old order snapshots can contain
+// either base units or whole shares. Only an explicit decimal has clear units.
+function sharesFor(round: Outcome, member: Position): bigint | null {
+  if (member.filledShares != null)
+    return hasFilledOrder(member) ? BigInt(member.filledShares) : null;
+  if (requiresVerifiedFill(round, member)) return null;
+  if (member.orderSizeMatched?.includes('.')) {
+    const matched = decimalMicros(member.orderSizeMatched);
+    if (matched) return matched;
+  }
+  const price = priceMicros(member.orderPrice);
+  return price ? (BigInt(member.commitAmount) * SCALE + price / 2n) / price : null;
+}
 
-  for (const entry of sorted) {
-    const ts = new Date(entry.createdAt);
-    if (!navStartCaptured && ts >= cutoff) {
-      navStart = state.wallet + state.market;
-      navStartCaptured = true;
+function resolvedValue(round: Outcome, member: Position, shares: bigint | null) {
+  // A pUSD order pending reconciliation can still be released in full.
+  if (shares == null && requiresVerifiedFill(round, member)) return null;
+  const winner = round.outcome?.trim().toLowerCase();
+  const target = round.targetOutcome.trim().toLowerCase();
+  if (!winner || !target) return null;
+  // Even if order enrichment failed, a confirmed loss has no residual value.
+  return winner === target ? shares : 0n;
+}
+
+export function roundFinancials(
+  round: Outcome,
+  members: Array<Position & { payoutAmount: string; settledAt: Date | null }>
+) {
+  let totalCommit = 0n;
+  let cost = 0n;
+  let shares: bigint | null = 0n;
+  let realized = 0n;
+  let pending: bigint | null = 0n;
+  for (const member of members) {
+    const stake = BigInt(member.commitAmount);
+    totalCommit += stake;
+    // A reservation affects the cash balance immediately, but cannot earn a return.
+    if (round.status === 'PENDING' && !member.settledAt && !hasFilledOrder(member)) continue;
+    cost += stake;
+    const quantity = sharesFor(round, member);
+    shares = shares == null || quantity == null ? null : shares + quantity;
+    if (round.status === 'SETTLED' || member.settledAt) {
+      realized += BigInt(member.payoutAmount) - stake;
+    } else if (round.status === 'RESOLVED') {
+      const value = resolvedValue(round, member, quantity);
+      pending = pending == null || value == null ? null : pending + value - stake;
     }
-
-    applyLedger(entry, state);
-
-    if (ts >= cutoff) {
-      windowActivity += 1;
-      if (entry.type === 'COMMIT') {
-        const delta = BigInt(entry.amount);
-        windowCommitAbs += delta < 0n ? -delta : delta;
-      }
-      if (entry.type === 'PAYOUT') {
-        const delta = BigInt(entry.amount);
-        windowPayouts += delta < 0n ? -delta : delta;
-      }
-      if (entry.type === 'DEPOSIT' || entry.type === 'ADJUSTMENT') {
-        netFlows += BigInt(entry.amount);
-      }
-      if (entry.type === 'WITHDRAW') {
-        netFlows += BigInt(entry.amount); // negative if stored that way
-      }
-    }
   }
-
-  if (!navStartCaptured) {
-    navStart = state.wallet + state.market; // if no entries after cutoff
-  }
-
-  const navEnd = state.wallet + state.market;
-
-  const numerator = navEnd - navStart - netFlows;
-  let simpleReturn: number;
-  if (navStart !== 0n) {
-    simpleReturn = Number(numerator) / Number(navStart);
-  } else if (windowCommitAbs !== 0n) {
-    const realizedPnl = windowPayouts - windowCommitAbs;
-    simpleReturn = Number(realizedPnl) / Number(windowCommitAbs);
-  } else {
-    simpleReturn = 0;
-  }
-  const realizedPnl = (windowPayouts - windowCommitAbs).toString();
-
   return {
-    days,
-    navStart: navStart.toString(),
-    navEnd: navEnd.toString(),
-    netFlows: netFlows.toString(),
-    simpleReturn,
-    hasWindowActivity: windowActivity > 0,
-    realizedPnl,
-    unrealizedPnl: '0',
+    totalCommit: totalCommit.toString(),
+    positionCost: cost.toString(),
+    totalShares: shares?.toString() ?? null,
+    totalPnl: realized.toString(),
+    resolvedPnl:
+      round.status === 'RESOLVED' && pending != null ? (realized + pending).toString() : null,
+    // This is the entry cost per share across every member, including fees.
+    orderPrice: cost > 0n && shares ? String(Number(cost) / Number(shares)) : null,
   };
 }
 
-/**
- * Compute the effective current price for an open position.
- * - COMMITTED: use live midpoint from Polymarket CLOB.
- * - RESOLVED: use 1.0 (win) or 0.0 (loss) based on outcome vs target.
- */
-function getEffectivePrice(
-  member: OpenRoundMemberLike,
-  prices: Map<string, string>
+export function roundReturnPercent(
+  round: ReturnType<typeof roundFinancials> & { status: string },
+  midpoint: string | null | undefined
 ): number | null {
-  const { status, outcome, targetOutcome, targetTokenId } = member.predictionRound;
-
-  if (status === 'RESOLVED' && outcome != null) {
-    return outcome.trim().toLowerCase() === targetOutcome.trim().toLowerCase() ? 1.0 : 0.0;
-  }
-
-  const midpoint = prices.get(targetTokenId);
-  if (midpoint == null) return null;
-  const parsed = Number(midpoint);
-  return Number.isFinite(parsed) ? parsed : null;
+  const amount = round.status === 'PENDING' ? round.positionCost : round.totalCommit;
+  const cost = Number(amount);
+  if (!(cost > 0)) return null;
+  if (round.status === 'SETTLED') return (Number(round.totalPnl) / cost) * 100;
+  if (round.status === 'RESOLVED' && round.resolvedPnl != null)
+    return (Number(round.resolvedPnl) / cost) * 100;
+  const mark = priceMicros(midpoint);
+  if (
+    (round.status !== 'COMMITTED' && round.status !== 'PENDING') ||
+    mark == null ||
+    !round.totalShares ||
+    !/^[1-9]\d*$/.test(round.totalShares) ||
+    !/^[1-9]\d*$/.test(amount)
+  )
+    return null;
+  const basis = BigInt(amount) * SCALE;
+  return (Number(mark * BigInt(round.totalShares) - basis) / Number(basis)) * 100;
 }
 
-/**
- * Compute performance from prediction round members (payouts vs commits) within window.
- * Optionally includes unrealized P&L from open (COMMITTED/RESOLVED) positions.
- */
+// Cost-weighted returns for picks opened during the window. Keep every
+// member's cost in the denominator, and withhold the return if any mark is missing.
 export function computeClubPerformanceFromRounds(
   members: RoundMemberLike[],
   days = PICK_WINDOW_DAYS,
@@ -198,77 +159,60 @@ export function computeClubPerformanceFromRounds(
     prices: Map<string, string>;
   }
 ): ClubPerformance {
-  const empty: ClubPerformance = {
-    days,
-    navStart: '0',
-    navEnd: '0',
-    netFlows: '0',
-    simpleReturn: 0,
-    hasWindowActivity: false,
-    realizedPnl: '0',
-    unrealizedPnl: '0',
+  const cutoff = now.getTime() - days * 86_400_000;
+  const inWindow = (round: RoundTime) => {
+    const time = new Date(round.createdAt).getTime();
+    return time >= cutoff && time <= now.getTime();
   };
-
-  const hasSettled = members && members.length > 0;
-  const hasOpen = openPositions && openPositions.members.length > 0;
-
-  if (!hasSettled && !hasOpen) return empty;
-
-  const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-  let commitTotal = 0n;
-  let payoutTotal = 0n;
-  let windowActivity = 0;
-
-  // Realized P&L from settled rounds
-  if (hasSettled) {
-    for (const m of members) {
-      const ts = new Date(m.predictionRound.createdAt);
-      if (ts < cutoff) continue;
-      windowActivity += 1;
-      commitTotal += BigInt(m.commitAmount);
-      payoutTotal += BigInt(m.payoutAmount);
-    }
+  let cost = 0n;
+  let payouts = 0n;
+  for (const member of members) {
+    if (!inWindow(member.predictionRound)) continue;
+    cost += BigInt(member.commitAmount);
+    payouts += BigInt(member.payoutAmount);
   }
 
-  // Unrealized P&L from open positions
-  let unrealizedPnlFloat = 0;
-  let openCommitTotal = 0n;
+  const open = openPositions?.members.filter((member) => inWindow(member.predictionRound)) ?? [];
+  return { days, ...computePickReturns(cost, payouts, open, openPositions?.prices) };
+}
 
-  if (hasOpen) {
-    for (const m of openPositions.members) {
-      const ts = new Date(m.predictionRound.createdAt);
-      if (ts < cutoff) continue;
-
-      const orderPrice = m.orderPrice != null ? Number(m.orderPrice) : 0;
-      if (!orderPrice) continue;
-
-      const currentPrice = getEffectivePrice(m, openPositions.prices);
-      if (currentPrice == null) continue;
-
-      const commit = BigInt(m.commitAmount);
-      openCommitTotal += commit;
-      windowActivity += 1;
-
-      // unrealizedPnl = commitAmount * ((currentPrice - orderPrice) / orderPrice)
-      unrealizedPnlFloat += Number(commit) * ((currentPrice - orderPrice) / orderPrice);
+// Profiles filter individual positions by date. Rankings aggregate closed rounds
+// in Postgres first. Both value the remaining shares at the same precision.
+export function computePickReturns(
+  settledCost: bigint,
+  payouts: bigint,
+  open: OpenRoundMemberLike[],
+  prices = new Map<string, string>()
+): Omit<ClubPerformance, 'days'> {
+  const realized = payouts - settledCost;
+  let unpricedPositions = 0;
+  // Accumulate mark values at full precision and round only once at the end.
+  let openCost = 0n;
+  let scaledValue = 0n;
+  for (const member of open) {
+    const round = member.predictionRound;
+    openCost += BigInt(member.commitAmount);
+    const shares = sharesFor(round, member);
+    if (round.status === 'RESOLVED') {
+      const value = resolvedValue(round, member, shares);
+      if (value == null) unpricedPositions++;
+      else scaledValue += value * SCALE;
+    } else {
+      const price = priceMicros(prices.get(round.targetTokenId));
+      if (price == null || shares == null) unpricedPositions++;
+      else scaledValue += price * shares;
     }
   }
-
-  if (windowActivity === 0) return empty;
-
-  const realizedPnl = payoutTotal - commitTotal;
-  const totalCommit = commitTotal + openCommitTotal;
-  const totalPnlFloat = Number(realizedPnl) + unrealizedPnlFloat;
-  const simpleReturn = totalCommit === 0n ? 0 : totalPnlFloat / Number(totalCommit);
-
+  const totalCost = settledCost + openCost;
+  const unrealized = (scaledValue + SCALE / 2n) / SCALE - openCost;
   return {
-    days,
-    navStart: '0',
-    navEnd: '0',
-    netFlows: '0',
-    simpleReturn,
-    hasWindowActivity: true,
-    realizedPnl: realizedPnl.toString(),
-    unrealizedPnl: Math.round(unrealizedPnlFloat).toString(),
+    simpleReturn:
+      unpricedPositions || !totalCost
+        ? null
+        : Number((realized - openCost) * SCALE + scaledValue) / Number(totalCost * SCALE),
+    hasWindowActivity: totalCost > 0n,
+    unpricedPositions,
+    realizedPnl: realized.toString(),
+    unrealizedPnl: unpricedPositions ? null : unrealized.toString(),
   };
 }

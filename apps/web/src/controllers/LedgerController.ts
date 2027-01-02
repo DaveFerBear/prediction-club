@@ -104,8 +104,21 @@ export class LedgerController {
     return totals.get(input.clubId) ?? '0';
   }
 
-  static getClubsActiveCommitVolume(input: { clubIds: string[] }) {
-    return this.commitVolume(input.clubIds, { is: activeRoundWhere });
+  static async getClubsActiveCommitVolume(input: { clubIds: string[] }) {
+    // Each finalized wallet leaves exposure even if other members are still redeeming.
+    const members = await prisma.predictionRoundMember.findMany({
+      where: {
+        settledAt: null,
+        predictionRound: { ...activeRoundWhere, clubId: { in: input.clubIds } },
+      },
+      select: { commitAmount: true, predictionRound: { select: { clubId: true } } },
+    });
+    const totals = new Map<string, bigint>();
+    for (const member of members) {
+      const id = member.predictionRound.clubId;
+      totals.set(id, (totals.get(id) ?? 0n) + BigInt(member.commitAmount));
+    }
+    return new Map([...totals].map(([id, value]) => [id, value.toString()]));
   }
 
   static async getClubsAllTimeCommitVolume(input: { clubIds: string[] }) {
@@ -114,36 +127,6 @@ export class LedgerController {
       allTimeCommitVolumeSql(Prisma.join(input.clubIds))
     );
     return new Map(totals.map(({ clubId, volume }) => [clubId, volume]));
-  }
-
-  // A partial execution keeps the original commitments and reverses only
-  // unfilled stakes. Never net unrelated adjustments against trading volume.
-  private static async commitVolume(
-    clubIds: string[],
-    predictionRound: Prisma.LedgerEntryWhereInput['predictionRound']
-  ) {
-    if (!clubIds.length) return new Map<string, string>();
-    const entries = await prisma.ledgerEntry.findMany({
-      where: {
-        clubId: { in: clubIds },
-        predictionRound,
-        OR: [
-          { type: 'COMMIT' },
-          {
-            type: 'ADJUSTMENT',
-            metadata: { path: ['source'], equals: 'prediction-round-cancelled-reversal' },
-          },
-        ],
-      },
-      select: { clubId: true, type: true, amount: true },
-    });
-    const totals = new Map<string, bigint>();
-    for (const entry of entries) {
-      const value = BigInt(entry.amount);
-      const delta = entry.type === 'ADJUSTMENT' ? -value : value < 0n ? -value : value;
-      totals.set(entry.clubId, (totals.get(entry.clubId) ?? 0n) + delta);
-    }
-    return new Map(Array.from(totals, ([id, amount]) => [id, amount.toString()]));
   }
 }
 

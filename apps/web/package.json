@@ -9,7 +9,10 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "agent:run": "tsx src/scripts/agents/run-agent.ts",
-    "agent:fund": "tsx src/scripts/agents/fund-agent-wallets.ts"
+    "agent:fund": "tsx src/scripts/agents/fund-agent-wallets.ts",
+    "agent:wrap": "node --import tsx src/scripts/agents/wrap-agent-wallets.ts",
+    "agent:approve": "node --import tsx src/scripts/agents/approve-agent-wallets.ts",
+    "agent:schedule": "node --import tsx src/scripts/agents/scheduled-agents.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.44",

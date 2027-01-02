@@ -1,4 +1,4 @@
-import { ClobClient } from '@polymarket/clob-client-v2';
+import { ClobClient, Side } from '@polymarket/clob-client-v2';
 import { POLYMARKET_CHAIN_ID, POLYMARKET_CLOB_URL } from './polymarket';
 
 type CacheEntry = {
@@ -21,7 +21,14 @@ export function readPrice(value: unknown, field: 'mid' | 'price') {
 }
 
 const CACHE_TTL_MS = 30_000;
+const PRICE_BATCH_SIZE = 100;
 const cache = new Map<string, CacheEntry>();
+
+async function loadPrices(client: ClobClient, ids: string[]): Promise<Record<string, unknown>> {
+  if (ids.length === 1) return { [ids[0]]: await client.getMidpoint(ids[0]) };
+  // BookParams requires a side, though midpoint prices are side-independent.
+  return client.getMidpoints(ids.map((token_id) => ({ token_id, side: Side.BUY })));
+}
 
 /**
  * Batch-fetch midpoint prices for a set of Polymarket token IDs.
@@ -31,7 +38,10 @@ const cache = new Map<string, CacheEntry>();
  * - Uses Promise.allSettled so partial failures don't block the rest.
  * - Returns an empty map on total failure (graceful degradation).
  */
-export async function fetchMidpointPrices(tokenIds: string[]): Promise<Map<string, string>> {
+export async function fetchMidpointPrices(
+  tokenIds: string[],
+  mode: 'single' | 'batch' = 'single'
+): Promise<Map<string, string>> {
   const now = Date.now();
   const unique = [...new Set(tokenIds)];
   const result = new Map<string, string>();
@@ -49,25 +59,25 @@ export async function fetchMidpointPrices(tokenIds: string[]): Promise<Map<strin
   if (uncached.length === 0) return result;
 
   const clobClient = createMarketDataClient();
-  const settled = await Promise.allSettled(
-    uncached.map(async (tokenId) => {
-      const midpoint = await clobClient.getMidpoint(tokenId);
-      return { tokenId, midpoint };
-    })
-  );
+  const batches: string[][] = [];
+  const batchSize = mode === 'batch' ? PRICE_BATCH_SIZE : 1;
+  for (let i = 0; i < uncached.length; i += batchSize) {
+    batches.push(uncached.slice(i, i + batchSize));
+  }
+  const settled = await Promise.allSettled(batches.map((ids) => loadPrices(clobClient, ids)));
 
   let failures = 0;
-  for (const outcome of settled) {
-    if (outcome.status === 'rejected') {
-      failures += 1;
-      console.warn('[polymarket-prices] CLOB getMidpoint failed:', outcome.reason);
+  for (const [i, outcome] of settled.entries()) {
+    if (outcome.status === 'rejected' || outcome.value?.error) {
+      failures += batches[i].length;
       continue;
     }
-    const { tokenId, midpoint: raw } = outcome.value;
-    const midpoint = readPrice(raw, 'mid');
-    if (midpoint === null) continue;
-    cache.set(tokenId, { midpoint, fetchedAt: now });
-    result.set(tokenId, midpoint);
+    for (const tokenId of batches[i]) {
+      const midpoint = readPrice(outcome.value?.[tokenId], 'mid');
+      if (midpoint === null) continue;
+      cache.set(tokenId, { midpoint, fetchedAt: now });
+      result.set(tokenId, midpoint);
+    }
   }
   if (failures > 0) {
     console.warn(`[polymarket-prices] ${failures}/${uncached.length} midpoint fetches failed`);

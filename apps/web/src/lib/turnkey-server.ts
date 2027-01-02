@@ -217,9 +217,20 @@ function isOrganizationMismatchError(error: unknown): boolean {
 
 async function turnkeyPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
   assertTurnkeyConfig();
+  const endpoint = new URL(TURNKEY_BASE_URL);
+  if (
+    endpoint.protocol !== 'https:' ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash
+  )
+    throw new Error('Invalid Turnkey service URL');
   const payload = JSON.stringify(body);
   const response = await fetch(`${TURNKEY_BASE_URL}${path}`, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',

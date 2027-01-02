@@ -1,4 +1,8 @@
+import { assertBuyAmount, assertBuyBudget } from '@/lib/order-fees';
+import { buyReservations } from '@/lib/buy-reservations';
 import { newOrdersEnabled, ordersPausedMessage } from '@/lib/order-availability';
+import { roundFinancials } from '@/lib/performance';
+import { positionSelect, pUsdCommitCount } from '@/lib/position-select';
 import { prisma, type PredictionRoundStatus } from '@prediction-club/db';
 import {
   activeRoundWhere,
@@ -6,9 +10,16 @@ import {
   participatingMemberWhere,
   roundStatusWhere,
 } from '@/lib/round-status';
-import { isAddress } from 'viem';
-import { readTradingStatus } from '@/lib/polymarket-collateral';
-import { GammaController, matchesCtfOrder } from './GammaController';
+import { isAddress, type Address } from 'viem';
+import { reserveAgentDay } from '@/lib/agent-orders';
+import { readTradingStatus, readV2TradingStatus } from '@/lib/polymarket-collateral';
+import { agents } from '@/scripts/agents/agents.json';
+import {
+  GammaController,
+  type MarketProtocol,
+  matchesCtfOrder,
+  matchesScheduledOrder,
+} from './GammaController';
 import { ClubController, ClubError } from './ClubController';
 import { ClubWalletController, ClubWalletError } from './ClubWalletController';
 import { LedgerController, LedgerError } from './LedgerController';
@@ -39,7 +50,11 @@ export class PredictionRoundController {
   /**
    * Create a new prediction round (commit funds to a market)
    */
-  static async createPredictionRound(input: CreatePredictionRoundInput) {
+  static async createPredictionRound(
+    input: CreatePredictionRoundInput,
+    scheduledSafe?: Address,
+    scheduledProtocol?: MarketProtocol
+  ) {
     if (!newOrdersEnabled) throw new LedgerError('ORDERS_PAUSED', ordersPausedMessage);
     const {
       clubSlug,
@@ -58,12 +73,29 @@ export class PredictionRoundController {
 
     await this.requireAdminOrThrow(clubId, adminUserId);
 
+    assertBuyAmount(commitAmount);
     const market = await GammaController.getMarket(marketId);
-    if (!matchesCtfOrder(market, input)) {
+    if (scheduledProtocol) {
+      const hours = agents.find((agent) => agent.enabled && agent.clubSlug === clubSlug)?.strategy
+        .maxHoursToResolution;
+      if (
+        !scheduledSafe ||
+        !hours ||
+        (scheduledProtocol === 'v2' && process.env.AGENT_PROTOCOL_V2 !== 'true')
+      )
+        throw new LedgerError('AGENT_SCOPE', 'Scheduled market protocol is not enabled.');
+      if (!matchesScheduledOrder(market, scheduledProtocol, input, hours))
+        throw new LedgerError('UNSUPPORTED_MARKET', 'Scheduled market or outcome changed.');
+    } else if (!matchesCtfOrder(market, input)) {
       throw new LedgerError('UNSUPPORTED_MARKET', 'Select an open CTF market and a valid outcome.');
     }
 
-    const activeMembers = await ClubController.getActiveMembers(clubId);
+    await assertBuyBudget(input, scheduledProtocol);
+    // Scheduled orders can reserve only the verified agent owner's balance.
+    // The Safe is a separate internal argument, never a field from an HTTP request.
+    const activeMembers = scheduledSafe
+      ? [{ userId: adminUserId }]
+      : await ClubController.getActiveMembers(clubId);
     if (activeMembers.length === 0) {
       throw new LedgerError('NO_ACTIVE_MEMBERS', 'No active members in this club');
     }
@@ -109,6 +141,15 @@ export class PredictionRoundController {
         // Redemption sweeps a Safe's entire condition. Serialize concurrent web
         // and agent requests on the club row before checking for an open round.
         await tx.$queryRaw`SELECT id FROM "Club" WHERE id = ${clubId} FOR UPDATE`;
+        const createdAt = scheduledSafe
+          ? await reserveAgentDay(
+              tx,
+              input,
+              clubId,
+              scheduledSafe,
+              clubWalletByUser.get(adminUserId)
+            )
+          : undefined;
         const overlapping = await tx.predictionRound.findFirst({
           where: {
             clubId,
@@ -126,16 +167,7 @@ export class PredictionRoundController {
 
         // A pending BUY may still be absent from the on-chain balance. Reserve
         // its full budget under the same club lock as the new commitments.
-        const pending = await tx.ledgerEntry.findMany({
-          where: {
-            clubId,
-            userId: { in: memberIds },
-            asset: 'pUSD',
-            type: 'COMMIT',
-            predictionRound: roundStatusWhere('PENDING'),
-          },
-          select: { userId: true, amount: true },
-        });
+        const pending = await buyReservations(tx, clubId, memberIds);
         // Serialize withdrawals with stake reservations. Capture holds first,
         // then read chain balances so a just-confirmed transfer cannot be spent again.
         const withdrawals = await tx.withdrawal.findMany({
@@ -152,7 +184,10 @@ export class PredictionRoundController {
           Array.from(clubWalletByUser, async ([userId, { safeAddress }]) => {
             if (!isAddress(safeAddress))
               throw new LedgerError('INVALID_SAFE', 'Invalid club Safe address');
-            const trading = await readTradingStatus(safeAddress);
+            const trading =
+              scheduledProtocol === 'v2'
+                ? await readV2TradingStatus(safeAddress)
+                : await readTradingStatus(safeAddress);
             if (!trading.ready) {
               throw new LedgerError(
                 'APPROVALS_REQUIRED',
@@ -180,8 +215,14 @@ export class PredictionRoundController {
             'A member has insufficient pUSD available after pending commitments.'
           );
         }
+        if (
+          scheduledSafe &&
+          (!parsedMarketEndAt || parsedMarketEndAt.getTime() <= Date.now() + 120_000)
+        )
+          throw new LedgerError('MARKET_CLOSING', 'Insufficient time to submit this order.');
         const created = await tx.predictionRound.create({
           data: {
+            createdAt,
             clubId,
             createdByUserId: adminUserId,
             conditionId: conditionId.toLowerCase(),
@@ -216,7 +257,9 @@ export class PredictionRoundController {
             type: 'COMMIT',
             amount: `-${commitAmount}`,
             asset: 'pUSD',
-            metadata: undefined,
+            metadata: scheduledSafe
+              ? { protocol: scheduledProtocol ?? 'v1', source: 'scheduled-agent' }
+              : undefined,
             txHash: undefined,
           })),
           tx as Parameters<typeof LedgerController.createEntries>[1]
@@ -263,9 +306,10 @@ export class PredictionRoundController {
           settledAt: true,
           stakeTotal: true,
           createdAt: true,
+          _count: pUsdCommitCount,
           members: {
             where: participatingMemberWhere,
-            select: { orderPrice: true, commitAmount: true, pnlAmount: true },
+            select: positionSelect,
           },
         },
       }),
@@ -274,20 +318,12 @@ export class PredictionRoundController {
 
     const items = predictionRounds.map((round) => {
       const { members, ...rest } = round;
-      const orderPrice = members.find((m) => m.orderPrice != null)?.orderPrice ?? null;
-      let totalCommit = 0n;
-      let totalPnl = 0n;
-      for (const m of members) {
-        totalCommit += BigInt(m.commitAmount ?? '0');
-        totalPnl += BigInt(m.pnlAmount ?? '0');
-      }
+      const status = effectiveRoundStatus(round);
       return {
         ...rest,
-        status: effectiveRoundStatus(round),
+        status,
         _count: { members: members.length },
-        orderPrice: orderPrice?.toString() ?? null,
-        totalCommit: totalCommit.toString(),
-        totalPnl: totalPnl.toString(),
+        ...roundFinancials({ ...rest, status }, members),
       };
     });
 

@@ -156,6 +156,7 @@ model ClubWallet {
   provisioningError       String?
   provisionedAt           DateTime?
   lastProvisioningAttemptAt DateTime?
+  pendingFunding          Json? // Non-secret transaction identity for agent deposit recovery.
   isDisabled              Boolean          @default(false)
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
@@ -320,6 +321,9 @@ model PredictionRoundMember {
   // Order-placement metadata: null at creation, set when chainworker places orders.
   // Polymarket order metadata (minimal useful fields from /orders/get-order)
   orderId       String? // CLOB order identifier.
+  orderDigest   String? @unique // Locally signed order hash, reserved before submitting the order.
+  orderTradeIds String[] @default([]) // Matched trades awaiting finality, retained for audit.
+  filledShares  String? // Confirmed CTF share base units. commitAmount then holds actual cost with fees.
   orderStatus   String? // Latest order status from CLOB.
   orderSide     String? // Order side (BUY/SELL).
   orderPrice    String? // Order price at placement.

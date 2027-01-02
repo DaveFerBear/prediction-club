@@ -15,7 +15,10 @@ function rank(text: string, term: string) {
   return text.includes(term) ? 2 : Infinity;
 }
 
-export async function searchPublicClubs(query: string) {
+export async function searchPublicClubs(
+  query: string,
+  order: 'relevance' | 'newest' = 'relevance'
+) {
   const handlesOnly = query.startsWith('@');
   const term = query.replace(/^@/, '').trim().toLowerCase();
   // Prisma contains uses ILIKE. Keep underscores, percent signs and backslashes literal.
@@ -60,6 +63,7 @@ export async function searchPublicClubs(query: string) {
     select: { id: true, slug: true, name: true },
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
   });
+  if (order === 'newest') return candidates.map(({ id }) => id);
   return candidates
     .map(({ id, slug, name }) => ({
       id,

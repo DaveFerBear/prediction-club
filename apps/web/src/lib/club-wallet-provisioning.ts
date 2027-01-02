@@ -53,6 +53,15 @@ export function getRelayerUrl(): string {
   if (!relayerUrl) {
     throw new Error('POLYMARKET_RELAYER_URL is required');
   }
+  const endpoint = new URL(relayerUrl);
+  if (
+    endpoint.protocol !== 'https:' ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash
+  )
+    throw new Error('Invalid relay service URL');
   return relayerUrl;
 }
 
@@ -129,7 +138,15 @@ function createRelayClient(input: TurnkeyRelaySignerInput) {
     chain: getChain(),
     transport: getTransport(),
   });
-  return new RelayClient(getRelayerUrl(), POLYMARKET_CHAIN_ID, walletClient, getBuilderConfig());
+  const relay = new RelayClient(
+    getRelayerUrl(),
+    POLYMARKET_CHAIN_ID,
+    walletClient,
+    getBuilderConfig()
+  );
+  relay.httpClient.instance.defaults.maxRedirects = 0;
+  relay.httpClient.instance.defaults.timeout = 8000;
+  return relay;
 }
 
 export async function ensureClubWalletSafeAddress(
@@ -153,9 +170,7 @@ export async function ensureClubWalletSafeAddress(
   return safeAddress;
 }
 
-export async function approveClubRedemption(
-  input: TurnkeyRelaySignerInput & { safeAddress: Address }
-) {
+function assertClubSafe(input: TurnkeyRelaySignerInput & { safeAddress: Address }) {
   const factory = getContractConfig(POLYMARKET_CHAIN_ID).SafeContracts.SafeFactory;
   const derived = deriveSafe(input.walletAddress, factory);
   if (
@@ -164,6 +179,12 @@ export async function approveClubRedemption(
   ) {
     throw new Error('Invalid club Safe');
   }
+}
+
+export async function approveClubRedemption(
+  input: TurnkeyRelaySignerInput & { safeAddress: Address }
+) {
+  assertClubSafe(input);
   if (await isRedemptionApproved(input.safeAddress)) return;
   const response = await createRelayClient(input).execute(
     [redemptionApprovalTransaction()],
@@ -177,6 +198,7 @@ export async function approveClubRedemption(
 export async function ensureClubWalletApprovals(
   input: TurnkeyRelaySignerInput & { safeAddress: Address }
 ) {
+  assertClubSafe(input);
   const approvalStatus = await readTradingStatus(input.safeAddress);
   if (approvalStatus.ready) {
     return { approvalTxHashes: [] as string[], approvalStatus };
@@ -200,6 +222,7 @@ export async function ensureClubWalletApprovals(
 export async function deriveClubWalletPolymarketCreds(
   input: TurnkeyRelaySignerInput & { safeAddress: Address }
 ) {
+  assertClubSafe(input);
   const signer = createWalletClient({
     account: createTurnkeyViemAccount(input),
     chain: getChain(),

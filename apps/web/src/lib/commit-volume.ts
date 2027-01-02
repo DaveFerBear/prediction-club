@@ -13,7 +13,9 @@ export function allTimeCommitVolumeSql(clubIds: Prisma.Sql) {
     WHERE e."clubId" IN (${clubIds})
       AND p.status IS DISTINCT FROM 'CANCELLED'
       AND (e.type = 'COMMIT' OR (
-        e.type = 'ADJUSTMENT' AND e.metadata->>'source' = 'prediction-round-cancelled-reversal'
+        e.type = 'ADJUSTMENT' AND e.metadata->>'source' IN (
+          'order-unused-budget', 'prediction-round-cancelled-reversal'
+        )
       ))
     GROUP BY e."clubId"
   `;
