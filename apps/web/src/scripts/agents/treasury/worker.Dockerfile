@@ -56,6 +56,7 @@ RUN chmod a+r package.json tsconfig.json apps/web/*.json packages/*/package.json
     && chmod -R a+rX apps/web/src apps/chainworker/src packages/db/src packages/shared/dist
 WORKDIR /app/apps/web
 USER node
+RUN --network=none node --import tsx -e "require('./src/controllers/ClubWalletController.ts'); require('./src/scripts/agents/first-match-wallet.ts'); require('./src/scripts/agents/first-match-plan.ts')"
 # Verify the actual entry point with an empty, transient allowlist and no credentials.
 RUN --network=none --mount=type=tmpfs,target=/tmp \
     echo '{"trustedCreatorIds":[],"clubs":[]}' > /tmp/origins.json && \

@@ -1,0 +1,19 @@
+[Unit]
+Description=Check new accepted Predictor requests for original fan clubs
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/prediction-treasury/first-match.env
+ExecStart=/etc/prediction-treasury/first-match.py
+TimeoutStartSec=12min
+StateDirectory=prediction-first-match
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+LimitCORE=0

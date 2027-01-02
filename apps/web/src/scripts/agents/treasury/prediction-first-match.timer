@@ -1,0 +1,10 @@
+[Unit]
+Description=Review new fan club matches every three minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=3min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

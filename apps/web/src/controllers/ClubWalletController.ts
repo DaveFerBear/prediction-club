@@ -8,7 +8,12 @@ import { createClubWalletForSubOrganization } from '@/lib/turnkey-server';
 
 export class ClubWalletController {
   static async ensureClubWallet(
-    input: { userId: string; clubId: string; refreshApprovals?: boolean },
+    input: {
+      userId: string;
+      clubId: string;
+      refreshApprovals?: boolean;
+      newAgent?: { subOrgId: string; endUserId: string };
+    },
     tx: Prisma.TransactionClient = prisma
   ): Promise<ClubWallet> {
     const existing = await tx.clubWallet.findUnique({
@@ -37,6 +42,14 @@ export class ClubWalletController {
       );
     }
 
+    // A first-match claim may only create its own wallet for the pinned agent.
+    if (
+      input.newAgent &&
+      (existing ||
+        user.turnkeySubOrgId !== input.newAgent.subOrgId ||
+        user.turnkeyEndUserId !== input.newAgent.endUserId)
+    )
+      throw new ClubWalletError('PROVISIONING_ERROR', 'Agent wallet identity changed');
     let wallet = existing;
     if (!wallet) {
       const createdWallet = await createClubWalletForSubOrganization({
@@ -59,6 +72,7 @@ export class ClubWalletController {
         });
       } catch (error) {
         if (
+          !input.newAgent &&
           error &&
           typeof error === 'object' &&
           'code' in error &&
@@ -173,7 +187,11 @@ export class ClubWalletController {
           where: { id: wallet.id },
           data: {
             provisioningStatus: 'FAILED',
-            provisioningError: error instanceof Error ? error.message : String(error),
+            provisioningError: input.newAgent
+              ? 'Agent wallet setup failed'
+              : error instanceof Error
+                ? error.message
+                : String(error),
           },
         });
       }

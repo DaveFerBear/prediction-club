@@ -53,3 +53,7 @@
 !apps/chainworker/src/controllers/predictor-policy.ts
 !apps/web/src/scripts/agents/predictor-trading.ts
 !apps/web/src/scripts/agents/trade-predictor.ts
+!apps/web/src/controllers/ClubWalletController.ts
+!apps/web/src/scripts/agents/first-match-plan.ts
+!apps/web/src/scripts/agents/first-match.ts
+!apps/web/src/scripts/agents/first-match-wallet.ts
