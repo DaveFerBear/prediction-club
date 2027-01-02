@@ -24,15 +24,6 @@ type TurnkeyRelaySignerInput = {
   walletAddress: Address;
 };
 
-export type ClubWalletProvisioningResult = {
-  polymarketSafeAddress: Address;
-  polymarketApiKeyId: string;
-  polymarketApiSecret: string;
-  polymarketApiPassphrase: string;
-  approvalsReady: boolean;
-  approvalTxHashes: string[];
-};
-
 function normalizeAddress(address: string): Address {
   const normalized = address.trim().toLowerCase();
   if (!addressPattern.test(normalized)) {
@@ -226,31 +217,5 @@ export async function deriveClubWalletPolymarketCreds(
     polymarketApiKeyId: creds.key,
     polymarketApiSecret: creds.secret,
     polymarketApiPassphrase: creds.passphrase,
-  };
-}
-
-export async function provisionClubWallet(
-  input: TurnkeyRelaySignerInput
-): Promise<ClubWalletProvisioningResult> {
-  const safeAddress = await ensureClubWalletSafeAddress(input);
-  const { approvalStatus, approvalTxHashes } = await ensureClubWalletApprovals({
-    ...input,
-    safeAddress,
-  });
-
-  if (!approvalStatus.ready) {
-    throw new Error('Polymarket approvals are still incomplete after relay execution');
-  }
-
-  const creds = await deriveClubWalletPolymarketCreds({
-    ...input,
-    safeAddress,
-  });
-
-  return {
-    polymarketSafeAddress: safeAddress,
-    ...creds,
-    approvalsReady: approvalStatus.ready,
-    approvalTxHashes,
   };
 }

@@ -45,7 +45,7 @@ After reviewing the resulting units, reload systemd and enable only the authoriz
 
 ## First-match provisioning
 
-**Keep this service in preview until dedicated provisioning credentials are available and live activation is authorized.** The default `first-match.py` command scans without signing credentials. A preview cannot create a wallet, authorize a destination, transfer pUSD or reserve a trade. The existing funding and reservation services continue independently.
+**Keep this service in preview until a dedicated Turnkey key is available and live activation is authorized.** The default `first-match.py` command scans without signing credentials. A preview cannot create a wallet, authorize a destination, transfer pUSD or reserve a trade. The existing funding and reservation services continue independently.
 
 ### Prepare and preview
 
@@ -66,7 +66,13 @@ After `systemctl daemon-reload`, run `systemctl start prediction-first-match.ser
 
 ### Live activation
 
-**These changes authorize persistent wallet setup and additional destinations for the live funding and trading workers.** Obtain dedicated credentials first. Never borrow Chainworker's keys or give this job the tap credential.
+**These changes authorize persistent wallet setup and additional destinations for the live funding and trading workers.** Use a dedicated non-root Turnkey user in the agent sub-organization. Never give this job Chainworker’s Turnkey key or the tap credential.
+
+Manual initialization and first-match creation both call [ClubWalletController.ensureClubWallet](../../../controllers/ClubWalletController.ts). The controller persists the wallet, deploys the Safe, batches approvals and derives wallet-specific CLOB credentials. The manual route may resume an existing wallet. Automatic creation requires a new wallet, a pinned agent identity and a durable claim before that call. Only the verified result can enter the trading policy.
+
+- The Builder API key, secret and passphrase can be shared with Chainworker for relayer access. Rotate the encrypted copy whenever that set changes. A relayer outage or exhausted quota can affect setup and redemptions together.
+- Bind Turnkey grants to the dedicated API credential. Only wallet creation and single prehashed setup signatures are needed beyond read access. Exclude existing wallet IDs and imported or exported wallets. Deny other activities, including changes to the service user’s own credentials. Verify the saved policies and service identity before enabling the timer.
+- Turnkey cannot inspect the purpose or amount of a prehashed signature. A policy that excludes existing wallet IDs still covers later wallets in this sub-organization. The application enforces the original club roster and spending limits. Review the scope before adding unrelated wallets. On compromise, disable the timer and revoke the dedicated key immediately. Stopping the timer alone cannot prevent direct use of a leaked key.
 
 1. Store the dedicated provisioning JSON as a host-encrypted systemd credential at `/etc/prediction-treasury/provisioning.cred`. Its exact keys are `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_API_BASE_URL`, `POLYMARKET_RELAYER_URL`, `POLY_BUILDER_API_KEY`, `POLY_BUILDER_SECRET` and `POLY_BUILDER_PASSPHRASE`. The service selects the verified agent sub-organization. Keep the plaintext out of Git, unit files, command arguments, Docker configuration and logs.
 2. Set `Environment=PILOT_FIRST_MATCH=true` on **funding** with `PILOT_SOURCE=image`. This mounts `/trading` read-only for queue checks, previews and execution. Funding reads only `first-match.json` from there. Its own policy and reviewed origins remain mandatory. The reservation runner and Chainworker read that file alongside `/trading/policy.json`. Missing additions grant nothing. Invalid or unsafe files fail closed.

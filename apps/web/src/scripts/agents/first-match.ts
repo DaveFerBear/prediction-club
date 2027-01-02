@@ -147,7 +147,6 @@ async function main() {
       continue;
     }
     check(target && target.clubId === row.clubId && target.requestId === row.id);
-    await assertWorkerCanBuy();
     const args = { userId, clubId: row.clubId };
     const { provisionFanWallet, verifyFanWallet } = await import('./first-match-wallet');
     if (mode === 'create') {
@@ -171,6 +170,7 @@ async function main() {
         wallets[0].createdAt >= row.createdAt &&
         !wallets[0].isDisabled
     );
+    await assertWorkerCanBuy();
     const wallet = await verifyFanWallet(args);
     check(wallet.walletId === target.walletId && !isAddressEqual(wallet.safe, getAddress(sender)));
     const [author, ...extraAuthors] = original.authors;
